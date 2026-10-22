@@ -3,7 +3,7 @@
     "id": "general",
     "nameKey": "config.category_general",
     "options": {
-      "locale": "en",
+      "locale": "ko",
       "sunshine_name": "",
       "min_log_level": 2,
       "global_prep_cmd": [],
@@ -15,8 +15,8 @@
     "id": "input",
     "nameKey": "config.category_input",
     "options": {
-      "controller": "enabled",
-      "gamepad_driver": "",
+      "controller": "disabled",
+      "gamepad_driver": "none",
       "gamepad": "auto",
       "ds4_back_as_touchpad_click": "enabled",
       "motion_as_ds4": "enabled",
@@ -41,7 +41,7 @@
       "audio_sink": "",
       "virtual_sink": "",
       "stream_audio": "enabled",
-      "install_steam_audio_drivers": "enabled",
+      "install_steam_audio_drivers": "disabled",
       "external_audio": "disabled",
       "adapter_name": "",
       "output_name": "",

@@ -1,0 +1,21 @@
+/**
+ * @file src/platform/linux/x11display.h
+ * @brief Resolution control for an opt-in X11 screen.
+ */
+#pragma once
+
+namespace platf::x11 {
+  /**
+   * @brief Select an advertised XRandR screen size, retaining the original mode for restoration.
+   * @param width Requested pixel width.
+   * @param height Requested pixel height.
+   * @return True when the screen already matches or the requested mode was applied.
+   */
+  bool set_resolution(unsigned int width, unsigned int height);
+
+  /**
+   * @brief Restore the screen size, rotation and refresh rate saved before the first change.
+   * @return True when restoration succeeded or no change is pending.
+   */
+  bool restore_resolution();
+}  // namespace platf::x11

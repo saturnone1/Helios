@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -29,6 +30,10 @@
 #include "rtsp.h"
 
 // platform-specific includes
+#if defined(__linux__) && defined(SUNSHINE_BUILD_X11)
+  #include "platform/linux/x11display.h"
+#endif
+
 #ifdef _WIN32
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
@@ -900,6 +905,9 @@ namespace display_device {
           // we definitely don't want this to happen in destructor. Especially in the
           // deinit_t where the outcome does not really matter.
           revert_configuration_unlocked(revert_option_e::try_once);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_X11)
+          platf::x11::restore_resolution();
+#endif
         } catch (std::exception &err) {
           BOOST_LOG(fatal) << err.what();
         }
@@ -952,6 +960,19 @@ namespace display_device {
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_X11)
+      const bool x11_session = video_config.capture == "x11" ||
+                               (video_config.capture.empty() && std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"));
+      if (x11_session && parsed_config->m_resolution) {
+        const auto &size = *parsed_config->m_resolution;
+        if (platf::x11::set_resolution(size.m_width, size.m_height)) {
+          BOOST_LOG(info) << "X11 display resolution applied: " << size.m_width << 'x' << size.m_height;
+        } else {
+          BOOST_LOG(error) << "X11 display resolution is unavailable: " << size.m_width << 'x' << size.m_height;
+        }
+        return;
+      }
+#endif
       configure_display(*parsed_config);
       return;
     }
@@ -999,6 +1020,11 @@ namespace display_device {
   }
 
   void revert_configuration() {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_X11)
+    if (!platf::x11::restore_resolution()) {
+      BOOST_LOG(warning) << "Unable to restore the original X11 display resolution.";
+    }
+#endif
     std::lock_guard lock {DD_DATA.mutex};
     revert_configuration_unlocked(revert_option_e::try_indefinitely_with_delay);
   }

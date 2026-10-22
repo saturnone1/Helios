@@ -5,6 +5,7 @@ import PlatformLayout from '../../PlatformLayout.vue'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
 import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
 import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
+import X11DisplayOptions from "./audiovideo/X11DisplayOptions.vue";
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
 import Checkbox from "../../Checkbox.vue";
 
@@ -39,8 +40,8 @@ const config = ref(props.config)
             <pre>pactl info | grep Source</pre>
           </template>
           <template #macos>
-            <a href="https://github.com/mattingalls/Soundflower" target="_blank">Soundflower</a><br>
-            <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank">BlackHole</a>.
+            <span>Soundflower</span><br>
+            <span>BlackHole</span>.
           </template>
         </PlatformLayout>
       </div>
@@ -59,6 +60,7 @@ const config = ref(props.config)
 
         <!-- Install Steam Audio Drivers -->
         <Checkbox class="mb-3"
+                  v-if="false"
                   id="install_steam_audio_drivers"
                   locale-prefix="config"
                   v-model="config.install_steam_audio_drivers"
@@ -101,6 +103,7 @@ const config = ref(props.config)
       :platform="platform"
       :config="config"
     />
+    <X11DisplayOptions v-if="platform === 'linux'" :config="config" />
 
     <!-- Display Modes -->
     <DisplayModesSettings

@@ -72,7 +72,7 @@
       </div>
     </div>
     <!-- Virtual gamepad broker and license -->
-    <div class="card my-4 virtual-gamepad-card" v-if="platform === 'windows' || platform === 'macos'">
+    <div class="card my-4 virtual-gamepad-card" v-if="false">
       <div class="card-body">
         <header class="virtual-gamepad-hero">
           <div class="virtual-gamepad-heading-icon" aria-hidden="true">
@@ -191,13 +191,10 @@
                     </span>
                   </td>
                   <td class="driver-download-column">
-                    <a class="btn btn-outline-primary driver-download-button"
-                       :href="virtualhidRelease.url"
-                       target="_blank"
-                       rel="noopener noreferrer">
+                    <span>
                       <download :size="17"></download>
                       {{ $t('troubleshooting.driver_download') }}
-                    </a>
+                    </span>
                   </td>
                 </tr>
                 <tr id="vigembus" v-if="showVigembus">
@@ -220,13 +217,10 @@
                     </span>
                   </td>
                   <td class="driver-download-column">
-                    <a class="btn btn-outline-primary driver-download-button"
-                       href="https://github.com/nefarius/ViGEmBus/releases/latest"
-                       target="_blank"
-                       rel="noopener noreferrer">
+                    <span>
                       <download :size="17"></download>
                       {{ $t('troubleshooting.driver_download') }}
-                    </a>
+                    </span>
                   </td>
                 </tr>
               </tbody>
@@ -284,21 +278,13 @@
               <refresh-cw :size="18" :class="{ 'driver-release-spinning': licenseBusy }"></refresh-cw>
               {{ $t('troubleshooting.virtualhid_license_refresh') }}
             </button>
-            <a class="btn btn-outline-primary"
-               v-if="virtualhidLicense.manage_account_url"
-               :href="virtualhidLicense.manage_account_url"
-               target="_blank"
-               rel="noopener noreferrer">
+            <span>
               <external-link :size="18"></external-link>
               {{ $t('troubleshooting.virtualhid_license_manage') }}
-            </a>
-            <a class="btn btn-success"
-               v-if="virtualhidLicense.purchase_url && !virtualhidLicense.licensed"
-               :href="virtualhidLicense.purchase_url"
-               target="_blank"
-               rel="noopener noreferrer">
+            </span>
+            <span>
               {{ $t('troubleshooting.virtualhid_license_buy') }}
-            </a>
+            </span>
             <button class="btn btn-danger"
                     type="button"
                     v-if="virtualhidLicense.licensed"
@@ -1023,7 +1009,7 @@
          */
         refreshDriverInformation() {
           this.refreshVirtualInputStatus();
-          this.refreshDriverReleases();
+          // Closed-network build: installed driver information only.
         },
         /**
          * @brief Refresh the latest stable release metadata for Virtual HID Broker.

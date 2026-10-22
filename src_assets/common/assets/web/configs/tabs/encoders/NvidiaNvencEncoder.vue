@@ -65,7 +65,7 @@ const config = ref(props.config)
       <div class="form-text">
         {{ $t('config.nvenc_vbv_increase_desc') }}<br>
         <br>
-        <a href="https://en.wikipedia.org/wiki/Video_buffering_verifier">VBV/HRD</a>
+        <span>VBV/HRD</span>
       </div>
     </div>
 
@@ -91,7 +91,7 @@ const config = ref(props.config)
             >
               <br>
               <br>
-              <a href="https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/">HAGS</a>
+              <span>HAGS</span>
             </Checkbox>
 
             <!-- Prefer lower encoding latency over power savings -->

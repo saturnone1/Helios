@@ -39,7 +39,6 @@ describe('externally managed audio configuration', () => {
     expect(wrapper.findAll('input').map(input => input.attributes('id'))).toEqual([
       'audio_sink',
       'virtual_sink',
-      'install_steam_audio_drivers',
       'stream_audio',
       'external_audio',
     ])
@@ -60,7 +59,7 @@ describe('externally managed audio configuration', () => {
   })
 
   it('provides the standard documentation table and a working configuration shortcut', () => {
-    const section = configDocumentation.split('### external_audio\n')[1].split('\n### ')[0]
+    const section = configDocumentation.replaceAll('\r\n', '\n').split('### external_audio\n')[1].split('\n### ')[0]
     // Doxygen emits configuration headings as h2 and gives tables this class.
     document.body.innerHTML = '<input id="host-authority" value="localhost:47990">'
       + '<h2>external_audio</h2>' + section.replace('<table>', '<table class="doxtable">')

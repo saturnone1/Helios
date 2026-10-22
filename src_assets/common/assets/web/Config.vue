@@ -154,7 +154,7 @@
     Check,
     Cpu,
     FileCog,
-    Gamepad2,
+    Keyboard,
     Gpu,
     Network as NetworkIcon,
     Save,
@@ -163,6 +163,13 @@
     Sliders,
     Volume2,
   } from '@lucide/vue'
+
+  // Options excluded from both controls and search in the desktop edition.
+  const DESKTOP_HIDDEN_OPTIONS = new Set([
+    'controller', 'gamepad_driver', 'gamepad', 'ds4_back_as_touchpad_click',
+    'motion_as_ds4', 'touchpad_as_ds4', 'virtualhid_randomize_mac', 'back_button_timeout',
+    'upnp', 'notify_pre_releases', 'install_steam_audio_drivers',
+  ]);
 
   const ENCODER_TAB_IDS = new Set(["nv", "amd", "qsv", "vaapi", "vt", "vulkan", "sw"]);
 
@@ -206,7 +213,7 @@
       Cpu,
       Check,
       FileCog,
-      Gamepad2,
+      Keyboard,
       Gpu,
       NetworkIcon,
       Save,
@@ -244,7 +251,7 @@
       allConfigOptions() {
         const options = [];
         this.tabs.forEach(tab => {
-          Object.keys(tab.options).forEach(key => {
+          Object.keys(tab.options).filter(key => !DESKTOP_HIDDEN_OPTIONS.has(key)).forEach(key => {
             options.push({
               key: key,
               label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
@@ -269,6 +276,8 @@
         .then((r) => r.json())
         .then((r) => {
           this.config = r;
+          // Closed-network desktop policy also overrides values from older installations when saved.
+          Object.assign(this.config, {"controller": "disabled", "gamepad_driver": "none", "upnp": "disabled", "notify_pre_releases": "disabled", "install_steam_audio_drivers": "disabled"});
           this.platform = this.config.platform;
 
           if (this.platform === "windows") {
@@ -315,7 +324,7 @@
       getTabIcon(tabId) {
         const iconMap = {
           'general': 'Settings',
-          'input': 'Gamepad2',
+          'input': 'Keyboard',
           'av': 'Volume2',
           'network': 'NetworkIcon',
           'files': 'FileCog',

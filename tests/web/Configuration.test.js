@@ -1,10 +1,12 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({ default: { template: '<div />' } }))
 
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
+import Config from '../../src_assets/common/assets/web/Config.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
 
 const globalOptions = {
@@ -169,55 +171,25 @@ describe('gamepad input configuration', () => {
     })
   }
 
-  it.each(['freebsd', 'linux', 'macos', 'windows'])('offers all profiles and automatic detection on %s', platform => {
-    const wrapper = mountInputs(platform, platform === 'windows' ? 'virtualhid' : '')
-
-    expect(wrapper.find('#gamepad_driver').exists()).toBe(platform === 'windows' || platform === 'macos')
-    expect(wrapper.get('#gamepad').findAll('option').map(option => option.attributes('value'))).toEqual([
-      'auto', 'generic', 'x360', 'xone', 'xseries', 'ds4', 'ds5', 'switch',
-    ])
-    expect(wrapper.find('#motion_as_ds4').exists()).toBe(true)
-    expect(wrapper.find('#touchpad_as_ds4').exists()).toBe(true)
-  })
-
-  it('shows the existing Enable Gamepad Input control on macOS', () => {
-    const enabled = mountInputs('macos')
-    expect(enabled.find('#controller').exists()).toBe(true)
-    expect(enabled.find('#gamepad').exists()).toBe(true)
-
-    const disabled = mountInputs('macos', '', 'auto', 'disabled')
-    expect(disabled.find('#controller').exists()).toBe(true)
-    expect(disabled.find('#gamepad_driver').exists()).toBe(true)
-    expect(disabled.find('#gamepad').exists()).toBe(false)
-    expect(disabled.find('#keyboard').exists()).toBe(true)
-    expect(disabled.find('#mouse').exists()).toBe(true)
-  })
-
-  it.each(['macos', 'windows'])('offers None to disable gamepads on %s', async platform => {
-    const wrapper = mountInputs(platform)
-
-    const backend = wrapper.get('#gamepad_driver')
-    expect(backend.findAll('option').map(option => option.attributes('value'))).toContain('none')
-    if (platform === 'macos') {
-      expect(backend.element.value).toBe('virtualhid')
+  it.each(['freebsd', 'linux', 'macos', 'windows'])('hides gamepad controls while retaining desktop input on %s', platform => {
+    const wrapper = mountInputs(platform, 'virtualhid')
+    for (const id of ['controller', 'gamepad_driver', 'gamepad', 'motion_as_ds4', 'back_button_timeout']) {
+      expect(wrapper.find('#' + id).exists()).toBe(false)
     }
-
-    await backend.setValue('none')
-    expect(wrapper.find('#gamepad').exists()).toBe(false)
-    expect(wrapper.find('#motion_as_ds4').exists()).toBe(false)
-    expect(wrapper.find('#back_button_timeout').exists()).toBe(false)
     expect(wrapper.find('#keyboard').exists()).toBe(true)
     expect(wrapper.find('#mouse').exists()).toBe(true)
+    wrapper.unmount()
   })
+})
 
-  it('limits Windows ViGEmBus to Xbox 360 and DualShock 4', async () => {
-    const wrapper = mountInputs('windows', 'virtualhid', 'xone')
 
-    await wrapper.get('#gamepad_driver').setValue('vigembus')
-
-    expect(wrapper.get('#gamepad').findAll('option').map(option => option.attributes('value'))).toEqual([
-      'auto', 'x360', 'ds4',
-    ])
-    expect(wrapper.get('#gamepad').element.value).toBe('auto')
+describe('desktop configuration search', () => {
+  it('keeps keyboard options discoverable while excluding hidden game and online options', () => {
+    const options = Config.computed.allConfigOptions.call({
+      tabs: [{ id: 'input', nameKey: 'input', options: { controller: 'disabled', gamepad_driver: 'none', keyboard: 'enabled', upnp: 'disabled' } }],
+      $t: key => key,
+    })
+    expect(options.map(option => option.key)).toEqual(['keyboard'])
+    expect(options[0].tabId).toBe('input')
   })
 })

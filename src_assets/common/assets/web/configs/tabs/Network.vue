@@ -21,6 +21,7 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
   <div id="network" class="config-page">
     <!-- UPnP -->
     <Checkbox class="mb-3"
+              v-if="false"
               id="upnp"
               locale-prefix="config"
               v-model="config.upnp"

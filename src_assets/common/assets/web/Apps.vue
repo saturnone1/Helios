@@ -311,7 +311,7 @@
                   @click="browseFor('file', 'file_browser.select_file', editForm['image-path'], v => editForm['image-path'] = v, ['.png'])">
                   <folder-open :size="18" class="icon"></folder-open>
                 </button>
-                <button class="btn btn-secondary" type="button" @click="showCoverFinder">
+                <button class="btn btn-secondary" type="button" v-if="false" @click="showCoverFinder">
                   <search :size="18" class="icon"></search>
                   {{ $t('apps.find_cover') }}
                 </button>
@@ -382,9 +382,7 @@
               <div class="form-text" v-else-if="platform === 'macos'"><b>{{ $t('apps.env_displayplacer_example') }}</b>
                 <pre>sh -c "displayplacer "id:&lt;screenId&gt; res:${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT} hz:${SUNSHINE_CLIENT_FPS} scaling:on origin:(0,0) degree:0""</pre>
               </div>
-              <div class="form-text"><a
-                  :href="`${documentationBaseUrl}/md_docs_2app__examples.html`"
-                  target="_blank">{{ $t('_common.see_more') }}</a></div>
+
             </div>
           </div>
           <!-- Save buttons -->
@@ -433,7 +431,7 @@
               </div>
               <div class="form-text mt-2">
                 <b>{{ $t('_common.note') }}</b> {{ $t('apps.cover_search_hint') }}
-                <a href="https://www.igdb.com/" target="_blank" rel="noopener noreferrer">IGDB</a>
+                <span>IGDB</span>
               </div>
             </div>
             <div class="cover-results" :class="{ busy: coverFinderBusy }">
@@ -614,44 +612,8 @@
    * @param {string} name Application name to search for.
    * @returns {Promise<object[]>} Matching cover candidates.
    */
-  function searchCovers(name) {
-    if (!name) {
-      return Promise.resolve([]);
-    }
-    let searchName = name.replaceAll(/\s+/g, '.').toLowerCase();
-
-    // Use raw.githubusercontent.com to avoid CORS issues as we migrate the CNAME
-    let dbUrl = "https://raw.githubusercontent.com/LizardByte/GameDB/gh-pages";
-    let bucket = getSearchBucket(name);
-    return fetch(`${dbUrl}/buckets/${bucket}.json`).then(function (r) {
-      if (!r.ok) throw new Error("Failed to search covers");
-      return r.json();
-    }).then(maps => Promise.all(Object.keys(maps).map(id => {
-      let item = maps[id];
-      if (item.name.replaceAll(/\s+/g, '.').toLowerCase().startsWith(searchName)) {
-        return fetch(`${dbUrl}/games/${id}.json`).then(function (r) {
-          return r.json();
-        }).catch(() => null);
-      }
-      return null;
-    }).filter(Boolean)))
-      .then(results => results
-        .filter(item => item && item.cover && item.cover.url)
-        .map(game => {
-          const thumb = game.cover.url;
-          const dotIndex = thumb.lastIndexOf('.');
-          const slashIndex = thumb.lastIndexOf('/');
-          if (dotIndex < 0 || slashIndex < 0) {
-            return null;
-          }
-          const slug = thumb.substring(slashIndex + 1, dotIndex);
-          return {
-            name: game.name,
-            key: `igdb_${game.id}`,
-            url: `https://images.igdb.com/igdb/image/upload/t_cover_big/${slug}.jpg`,
-            saveUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${slug}.png`,
-          }
-        }).filter(Boolean));
+  function searchCovers() {
+    return Promise.resolve([]);
   }
 
   export default {
@@ -784,11 +746,6 @@
           this.platform = r.platform;
           this.version = new SunshineVersion(null, r.version);
         });
-
-      fetch("https://api.github.com/repos/LizardByte/Sunshine/releases/latest")
-        .then((r) => r.json())
-        .then((r) => this.githubVersion = new SunshineVersion(r, null))
-        .catch((e) => console.error(e));
     },
     methods: {
       newApp() {

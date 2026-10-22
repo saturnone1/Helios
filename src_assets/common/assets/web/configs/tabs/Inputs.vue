@@ -5,7 +5,6 @@ import VirtualKeyCodeSelect from '../VirtualKeyCodeSelect.vue'
 import { isValidVirtualKeyCode } from '../virtual_key_codes.js'
 import {
   ArrowRight,
-  ExternalLink,
   Plus,
   Trash2,
 } from '@lucide/vue'
@@ -115,6 +114,7 @@ watch(
 
 <template>
   <div id="input" class="config-page">
+    <template v-if="false">
     <!-- Enable Gamepad Input -->
     <Checkbox class="mb-3"
               id="controller"
@@ -217,6 +217,7 @@ watch(
       <div class="form-text">{{ $t('config.back_button_timeout_desc') }}</div>
     </div>
 
+    </template>
     <!-- Enable Keyboard Input -->
     <hr>
     <Checkbox class="mb-3"
@@ -264,11 +265,6 @@ watch(
     <div id="keybindings" class="mb-3" v-if="config.keyboard === 'enabled'">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
         <div class="form-label mb-0">{{ $t('config.keybindings') }}</div>
-        <a href="https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes"
-           target="_blank" rel="noopener noreferrer" class="small">
-          {{ $t('config.keybindings_reference') }}
-          <ExternalLink :size="14" />
-        </a>
       </div>
       <div class="form-text mb-3">{{ $t('config.keybindings_desc') }}</div>
 

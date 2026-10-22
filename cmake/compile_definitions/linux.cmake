@@ -239,15 +239,17 @@ endif()
 
 # x11
 if(${SUNSHINE_ENABLE_X11})
-    find_package(X11 REQUIRED)
+    find_package(X11 REQUIRED COMPONENTS Xrandr)
 else()
     set(X11_FOUND OFF)
 endif()
 if(X11_FOUND)
     add_compile_definitions(SUNSHINE_BUILD_X11)
     include_directories(SYSTEM ${X11_INCLUDE_DIR})
-    list(APPEND PLATFORM_LIBRARIES ${X11_LIBRARIES})
+    list(APPEND PLATFORM_LIBRARIES ${X11_LIBRARIES} ${X11_Xrandr_LIB})
     list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11display.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11display.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp")
 endif()
