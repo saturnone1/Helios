@@ -35,6 +35,8 @@
 #endif
 
 #ifdef _WIN32
+  #include "platform/windows/misc.h"
+
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
@@ -1000,6 +1002,13 @@ namespace display_device {
 
     DD_DATA.sm_instance->schedule([config](auto &settings_iface, auto &stop_token) {
       using enum SettingsManagerInterface::ApplyResult;
+
+#ifdef _WIN32
+      // The service starts on Default, while sign-in runs on Winlogon. CCD
+      // requires access to the current desktop even for its validation probe.
+      // Rebind on every attempt because locking/signing out can change it.
+      std::ignore = platf::syncThreadDesktop();
+#endif
 
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...

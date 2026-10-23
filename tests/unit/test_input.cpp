@@ -394,6 +394,29 @@ TEST_F(InputGamepadSessionTest, YieldsAfterBoundedPacketBatch) {
   EXPECT_EQ(scheduled.size(), 2);
 }
 
+TEST_F(InputGamepadSessionTest, DisconnectDiscardsPacketsLeftBehindByABoundedTurn) {
+  ASSERT_FALSE(task_pool.running());
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "discard-disconnected-packets");
+  std::vector<std::shared_ptr<input::input_t>> scheduled;
+  input::testing::set_input_task_sink([&](std::shared_ptr<input::input_t> input) {
+    scheduled.push_back(std::move(input));
+  });
+  for (int n = 0; n < 33; ++n) {
+    input::passthrough(stream_input, make_input_packet(0x12345678, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER)));
+  }
+  input::testing::process_queued_messages(scheduled.front());
+  ASSERT_EQ(scheduled.size(), 2U);
+  ASSERT_EQ(input::testing::queued_input_packet_count(stream_input), 1U);
+  input::testing::release_client_input(stream_input);
+  std::size_t dispatched = 0;
+  input::testing::set_input_packet_hook([&](std::uint32_t) {
+    ++dispatched;
+  });
+  input::testing::process_queued_messages(scheduled.back());
+  EXPECT_EQ(dispatched, 0U);
+  EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 0U);
+}
+
 TEST_F(InputGamepadSessionTest, BatchesContinuousPacketsWithoutCrossingStateChanges) {
   ASSERT_FALSE(task_pool.running());
   config::input.mouse = false;

@@ -1,5 +1,6 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
+import SessionHosting from './SessionHosting.vue'
 import { ref } from 'vue'
 import {
   Play,
@@ -11,6 +12,7 @@ import {
 
 const props = defineProps({
   platform: String,
+  sessionHostManaged: Boolean,
   config: Object
 })
 const config = ref(props.config)
@@ -34,6 +36,7 @@ function removeCmd(index) {
 
 <template>
   <div id="general" class="config-page">
+    <SessionHosting :config="config" :platform="platform" :managed="sessionHostManaged" />
     <!-- Locale -->
     <div class="mb-3">
       <label for="locale" class="form-label">{{ $t('config.locale') }}</label>

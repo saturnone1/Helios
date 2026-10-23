@@ -32,6 +32,12 @@ namespace confighttp {
   using https_server_t = SimpleWeb::Server<SimpleWeb::HTTPS>;
   using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
   using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
+  /** @brief Save Web UI credentials, reporting persistence failures to the caller. */
+  void savePassword(const resp_https_t &response, const req_https_t &request);
+  /** @brief Save an application entry only after its file is committed successfully. */
+  void saveApp(const resp_https_t &response, const req_https_t &request);
+  /** @brief Delete an application entry only after its file is committed successfully. */
+  void deleteApp(const resp_https_t &response, const req_https_t &request);
 
   // Main server start function
   void start();
@@ -43,6 +49,15 @@ namespace confighttp {
   bool authenticate(const resp_https_t &response, const req_https_t &request);
   void not_found(const resp_https_t &response, const std::string &error_message = "Not Found");
   void bad_request(const resp_https_t &response, const std::string &error_message = "Bad Request");
+
+  /** @brief Save validated settings and report persistence failures to the authenticated caller. */
+  void saveConfig(const resp_https_t &response, const req_https_t &request);
+  /** @brief Update a paired client's enabled state and revoke its connections when disabled. */
+  void updateClient(resp_https_t response, req_https_t request);
+  /** @brief Remove a paired client and revoke its active and pending connections. */
+  void unpair(const resp_https_t &response, const req_https_t &request);
+  /** @brief Remove every pairing only after the new state has been persisted. */
+  void unpairAll(const resp_https_t &response, const req_https_t &request);
   /**
    * @brief Check content type.
    *

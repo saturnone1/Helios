@@ -183,6 +183,17 @@ namespace input {
      */
     void release_held_keys();
 
+    /** @brief Reset only the input owned by the supplied test client. */
+    void release_client_input(const std::shared_ptr<input_t> &input);
+
+    /** @brief Send a button packet to the fake input backend. */
+    void send_mouse_button(std::shared_ptr<input_t> &input, std::uint32_t button, bool release);
+
+    /** @brief Return how many test clients are holding a mouse button. */
+    std::size_t mouse_button_owners(std::uint32_t button);
+    /** @brief Inspect the platform button state, including a pending delayed release. */
+    bool mouse_button_pressed(std::uint32_t button);
+
     /**
      * @brief Validate raw protocol input bytes for a unit test.
      *

@@ -87,6 +87,7 @@
       <general
         v-if="currentTab === 'general'"
         :config="config"
+        :session-host-managed="sessionHostManaged"
         :platform="platform">
       </general>
 
@@ -225,6 +226,7 @@
     data() {
       return {
         platform: "",
+        sessionHostManaged: false,
         saved: false,
         restarted: false,
         config: null,
@@ -279,6 +281,8 @@
           // Closed-network desktop policy also overrides values from older installations when saved.
           Object.assign(this.config, {"controller": "disabled", "gamepad_driver": "none", "upnp": "disabled", "notify_pre_releases": "disabled", "install_steam_audio_drivers": "disabled"});
           this.platform = this.config.platform;
+          this.sessionHostManaged = this.config.session_host_managed === true;
+          delete this.config.session_host_managed;
 
           if (this.platform === "windows") {
             this.tabs = this.tabs.filter((el) => {

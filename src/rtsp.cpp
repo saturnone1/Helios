@@ -27,6 +27,7 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -503,6 +504,7 @@ namespace rtsp_stream {
 
       auto socket = std::move(next_socket);
 
+      std::lock_guard lock {launch_mutex};
       auto launch_session {launch_event.view(0s)};
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
@@ -542,25 +544,33 @@ namespace rtsp_stream {
      *       the session will be discarded.
      * @param launch_session Streaming session information.
      */
-    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+    bool session_raise(std::shared_ptr<launch_session_t> launch_session) {
+      std::lock_guard lock {launch_mutex};
       // If a launch event is still pending, don't overwrite it.
       if (launch_event.view(0s)) {
-        return;
+        return false;
       }
 
       // Raise the new launch session to prepare for the RTSP handshake
+      const auto id = launch_session->id;
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
       raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
+      raised_timer.async_wait([this, id](const boost::system::error_code &ec) {
+        std::lock_guard lock {launch_mutex};
         if (!ec) {
+          auto pending = launch_event.view(0s);
+          if (!pending || pending->id != id) {
+            return;
+          }
           auto discarded = launch_event.pop(0s);
           if (discarded) {
             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
           }
         }
       });
+      return true;
     }
 
     /**
@@ -568,6 +578,7 @@ namespace rtsp_stream {
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
+      std::lock_guard lock {launch_mutex};
       // We currently only support a single pending RTSP session,
       // so the ID should always match the one for that session.
       auto launch_session = launch_event.view(0s);
@@ -586,11 +597,28 @@ namespace rtsp_stream {
      * @return Count of active sessions.
      */
     int session_count() {
+      std::lock_guard cleanup_lock {cleanup_mutex};
       auto lg = _session_slots.lock();
       return (int) _session_slots->size();
     }
 
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+    std::mutex launch_mutex;  ///< Serializes pending handshakes and revocation with stream startup.
+
+    /** @brief Check the pending slot under the same lock used to queue handshakes. */
+    bool session_pending() {
+      std::lock_guard lock {launch_mutex};
+      return static_cast<bool>(launch_event.view(0s));
+    }
+
+    /** @brief Cancel a pending handshake, optionally restricting it to a certificate. */
+    void clear_pending(std::string_view cert = {}) {
+      auto pending = launch_event.view(0s);
+      if (pending && (cert.empty() || pending->client_cert == cert)) {
+        raised_timer.cancel();
+        launch_event.pop(0s);
+      }
+    }
 
     /**
      * @brief Clear launch sessions.
@@ -600,18 +628,28 @@ namespace rtsp_stream {
      * @examples_end
      */
     void clear(bool all = true) {
-      auto lg = _session_slots.lock();
-
-      for (auto i = _session_slots->begin(); i != _session_slots->end();) {
-        auto &slot = *(*i);
-        if (all || stream::session::state(slot) == stream::session::state_e::STOPPING) {
-          stream::session::stop(slot);
-          stream::session::join(slot);
-
-          i = _session_slots->erase(i);
-        } else {
-          i++;
+      std::lock_guard cleanup_lock {cleanup_mutex};
+      std::vector<std::shared_ptr<stream::session_t>> discarded;
+      {
+        std::lock_guard pending_lock {launch_mutex};
+        if (all) {
+          clear_pending();
         }
+        auto lg = _session_slots.lock();
+        for (auto i = _session_slots->begin(); i != _session_slots->end();) {
+          if (all || stream::session::state(**i) == stream::session::state_e::STOPPING) {
+            discarded.push_back(*i);
+            i = _session_slots->erase(i);
+          } else {
+            ++i;
+          }
+        }
+      }
+      // Control shutdown may clear a pending handshake. Never join while holding
+      // the pending-session or session-container locks that the control thread needs.
+      for (const auto &session : discarded) {
+        stream::session::stop(*session);
+        stream::session::join(*session);
       }
     }
 
@@ -621,16 +659,24 @@ namespace rtsp_stream {
      * @param cert Certificate data or object used by the operation.
      */
     void clear_by_cert(std::string_view cert) {
-      auto lg = _session_slots.lock();
-      for (auto i = _session_slots->begin(); i != _session_slots->end();) {
-        auto &slot = *(*i);
-        if (stream::session::client_cert(slot) == cert) {
-          stream::session::stop(slot);
-          stream::session::join(slot);
-          i = _session_slots->erase(i);
-        } else {
-          i++;
+      std::lock_guard cleanup_lock {cleanup_mutex};
+      std::vector<std::shared_ptr<stream::session_t>> discarded;
+      {
+        std::lock_guard pending_lock {launch_mutex};
+        clear_pending(cert);
+        auto lg = _session_slots.lock();
+        for (auto i = _session_slots->begin(); i != _session_slots->end();) {
+          if (stream::session::client_cert(**i) == cert) {
+            discarded.push_back(*i);
+            i = _session_slots->erase(i);
+          } else {
+            ++i;
+          }
         }
+      }
+      for (const auto &session : discarded) {
+        stream::session::stop(*session);
+        stream::session::join(*session);
       }
     }
 
@@ -676,6 +722,7 @@ namespace rtsp_stream {
     }
 
   private:
+    std::mutex cleanup_mutex;  ///< Serializes teardown and prevents counts from observing half-cleaned sessions.
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
 
     sync_util::sync_t<std::set<std::shared_ptr<stream::session_t>>> _session_slots;
@@ -692,8 +739,12 @@ namespace rtsp_stream {
   /**
    * @brief Queue a launch session until the RTSP client connects.
    */
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
-    server.session_raise(std::move(launch_session));
+  bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
+    return server.session_raise(std::move(launch_session));
+  }
+
+  bool launch_session_pending() {
+    return server.session_pending();
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -1248,6 +1299,13 @@ namespace rtsp_stream {
       return;
     }
 
+    // A socket can outlive its pending launch after timeout, cancellation or unpairing.
+    std::lock_guard launch_lock {rtsp_server->launch_mutex};
+    const auto pending = rtsp_server->launch_event.view(0s);
+    if (!pending || pending->id != session.id || !nvhttp::is_client_authorized(session.client_cert)) {
+      respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
     auto stream_session = stream::session::alloc(config, session);
     rtsp_server->insert(stream_session);
 

@@ -94,6 +94,8 @@ namespace display_device {
    * Therefore, there is no return value as we still want to continue with the stream, so that
    * the users can do something about it once they are connected. Otherwise, we might
    * prevent users from logging in at all if we keep failing to apply configuration.
+   * On Windows, each attempt follows the current input desktop so service-driven
+   * configuration can also run on the sign-in desktop after a lock or sign-out.
    *
    * @param config Configuration for the display.
    *

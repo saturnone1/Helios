@@ -1073,7 +1073,7 @@ namespace config {
       file_content += '\n';
     }
     file_content += std::format("{} = {}\n", name, value);
-    if (file_handler::write_file(sunshine.config_file.c_str(), file_content) != 0) {
+    if (file_handler::write_file_atomic(sunshine.config_file.c_str(), file_content) != 0) {
       BOOST_LOG(warning) << "Failed to persist automatically selected config option '"sv << name << "'"sv;
       return false;
     }
@@ -1968,6 +1968,11 @@ namespace config {
       vars.erase(it);
     }
 
+    // Session hosting preferences are consumed live by the native service, not
+    // by a streaming worker. Keep them in the same user-visible config file.
+    for (const auto *key : {"session_host_prelogin", "session_host_poll_ms", "session_host_retry_ms", "session_host_seat"}) {
+      vars.erase(key);
+    }
     if (sunshine.min_log_level <= 3) {
       for (auto &[var, _] : vars) {
         std::cout << "Warning: Unrecognized configurable option ["sv << var << ']' << std::endl;

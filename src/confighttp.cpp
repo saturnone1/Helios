@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -59,6 +60,7 @@
 #include "platform/permissions.h"
 #include "process.h"
 #include "rtsp.h"
+#include "session_host_policy.h"
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
@@ -1223,7 +1225,9 @@ namespace confighttp {
         return a["name"].get<std::string>() < b["name"].get<std::string>();
       });
 
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
+      if (file_handler::write_file_atomic(config::stream.file_apps.c_str(), file_tree.dump(4)) != 0) {
+        throw std::runtime_error("Unable to save application list");
+      }
       proc::refresh(config::stream.file_apps);
 
       output_tree["status"] = true;
@@ -1299,7 +1303,9 @@ namespace confighttp {
       }
       file_tree["apps"] = new_apps;
 
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
+      if (file_handler::write_file_atomic(config::stream.file_apps.c_str(), file_tree.dump(4)) != 0) {
+        throw std::runtime_error("Unable to save application list");
+      }
       proc::refresh(config::stream.file_apps);
 
       output_tree["status"] = true;
@@ -1382,7 +1388,7 @@ namespace confighttp {
       }
 
       send_response(response, output_tree);
-    } catch (nlohmann::json::exception &e) {
+    } catch (std::exception &e) {
       BOOST_LOG(warning) << "Update Client: "sv << e.what();
       bad_request(response, e.what());
     }
@@ -1457,12 +1463,16 @@ namespace confighttp {
 
     print_req(request);
 
-    nvhttp::erase_all_clients();
-    proc::proc.terminate();
+    try {
+      nvhttp::erase_all_clients();
+      proc::proc.terminate();
 
-    nlohmann::json output_tree;
-    output_tree["status"] = true;
-    send_response(response, output_tree);
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      send_response(response, output_tree);
+    } catch (const std::exception &e) {
+      bad_request(response, e.what());
+    }
   }
 
   /**
@@ -1482,6 +1492,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["status"] = true;
     output_tree["platform"] = SUNSHINE_PLATFORM;
+    output_tree["session_host_managed"] = std::getenv("SUNSHINE_SESSION_HOST_MANAGED") != nullptr;
     output_tree["version"] = PROJECT_VERSION;
 
     auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
@@ -1557,7 +1568,11 @@ namespace confighttp {
         // we should migrate the config file to straight JSON and get rid of all this nonsense
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
+      std::istringstream session_preferences(config_stream.str());
+      session_host::read(session_preferences);
+      if (file_handler::write_file_atomic(config::sunshine.config_file.c_str(), config_stream.str()) != 0) {
+        throw std::runtime_error("Unable to save Sunshine configuration");
+      }
       output_tree["status"] = true;
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1772,8 +1787,9 @@ namespace confighttp {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
           } else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
+            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) != 0 || http::reload_user_creds(config::sunshine.credentials_file) != 0) {
+              throw std::runtime_error("Unable to save or reload Web UI credentials");
+            }
             output_tree["status"] = true;
           }
         } else {

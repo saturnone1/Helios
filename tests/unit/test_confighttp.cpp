@@ -29,6 +29,7 @@
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
+#include <src/file_handler.h>
 #include <src/httpcommon.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
@@ -342,6 +343,13 @@ protected:
     server->resource["^/pairing-test$"]["GET"] = confighttp::getPendingPairings;
     server->resource["^/pairing-test$"]["POST"] = confighttp::savePin;
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
+    server->resource["^/config-save-test$"]["POST"] = confighttp::saveConfig;
+    server->resource["^/password-save-test$"]["POST"] = confighttp::savePassword;
+    server->resource["^/apps-save-test$"]["POST"] = confighttp::saveApp;
+    server->resource["^/apps-delete-test/([0-9]+)$"]["DELETE"] = confighttp::deleteApp;
+    server->resource["^/client-update-test$"]["POST"] = confighttp::updateClient;
+    server->resource["^/client-unpair-test$"]["POST"] = confighttp::unpair;
+    server->resource["^/client-unpair-all-test$"]["POST"] = confighttp::unpairAll;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
     // Start server
@@ -1730,6 +1738,115 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
   ASSERT_TRUE(body.contains("vigembus"));
   EXPECT_TRUE(body.at("virtualhid").contains("installed"));
   EXPECT_TRUE(body.at("vigembus").contains("installed"));
+}
+
+TEST_F(ConfigHttpTest, ConfigurationSaveReportsFailureAndKeepsThePreviousCompleteFile) {
+  const auto original = config::sunshine.config_file;
+  auto restore = util::fail_guard([&] {
+    config::sunshine.config_file = original;
+  });
+  const auto path = (test_web_dir / "settings.conf").string();
+  config::sunshine.config_file = path;
+  SimpleWeb::CaseInsensitiveMultimap headers {
+    {"Authorization", create_auth_header("testuser", "testpass")},
+    {"Content-Type", "application/json"},
+    {"Origin", std::format("https://localhost:{}", port)},
+  };
+  auto saved = client->request("POST", "/config-save-test", R"({"session_host_prelogin":"disabled","session_host_poll_ms":1000})", headers);
+  EXPECT_TRUE(saved->status_code.starts_with("200"));
+  const auto contents = file_handler::read_file(path.c_str());
+  EXPECT_NE(contents.find("session_host_prelogin = disabled"), std::string::npos);
+  auto invalid = client->request("POST", "/config-save-test", R"({"session_host_poll_ms":199})", headers);
+  EXPECT_TRUE(invalid->status_code.starts_with("400"));
+  EXPECT_EQ(file_handler::read_file(path.c_str()), contents);
+  config::sunshine.config_file = test_web_dir.string();
+  auto failed = client->request("POST", "/config-save-test", R"({"session_host_prelogin":"enabled"})", headers);
+  EXPECT_TRUE(failed->status_code.starts_with("400"));
+  EXPECT_TRUE(std::filesystem::is_directory(test_web_dir));
+}
+
+TEST_F(ConfigHttpTest, PasswordSaveFailurePreservesCredentialsAndReportsAnError) {
+  const auto original_file = config::sunshine.credentials_file;
+  const auto old_password = config::sunshine.password;
+  const auto old_salt = config::sunshine.salt;
+  auto restore = util::fail_guard([&] {
+    config::sunshine.credentials_file = original_file;
+    file_handler::fail_atomic_writes_for_testing(false);
+  });
+  config::sunshine.credentials_file = (test_web_dir / "account.json").string();
+  ASSERT_EQ(http::save_user_creds(config::sunshine.credentials_file, "testuser", "testpass"), 0);
+  const auto before = file_handler::read_file(config::sunshine.credentials_file.c_str());
+  SimpleWeb::CaseInsensitiveMultimap headers {
+    {"Authorization", create_auth_header("testuser", "testpass")},
+    {"Content-Type", "application/json"},
+    {"Origin", std::format("https://localhost:{}", port)},
+  };
+  file_handler::fail_atomic_writes_for_testing(true);
+  auto failed = client->request("POST", "/password-save-test", R"({"currentUsername":"testuser","currentPassword":"testpass","newPassword":"replacement","confirmNewPassword":"replacement"})", headers);
+  EXPECT_TRUE(failed->status_code.starts_with("400"));
+  EXPECT_EQ(config::sunshine.username, "testuser");
+  EXPECT_EQ(config::sunshine.password, old_password);
+  EXPECT_EQ(config::sunshine.salt, old_salt);
+  EXPECT_EQ(file_handler::read_file(config::sunshine.credentials_file.c_str()), before);
+  file_handler::fail_atomic_writes_for_testing(false);
+  auto saved = client->request("POST", "/password-save-test", R"({"currentUsername":"testuser","currentPassword":"testpass","newPassword":"replacement","confirmNewPassword":"replacement"})", headers);
+  EXPECT_TRUE(saved->status_code.starts_with("200"));
+  EXPECT_EQ(config::sunshine.password, util::hex(crypto::hash("replacement" + config::sunshine.salt)).to_string());
+}
+
+TEST_F(ConfigHttpTest, AppSaveAndDeleteFailuresPreserveTheOriginalList) {
+  const auto original_file = config::stream.file_apps;
+  auto restore = util::fail_guard([&] {
+    config::stream.file_apps = original_file;
+    file_handler::fail_atomic_writes_for_testing(false);
+  });
+  config::stream.file_apps = (test_web_dir / "apps.json").string();
+  const std::string before = R"({"env":{},"apps":[{"name":"Desktop"}]})";
+  ASSERT_EQ(file_handler::write_file(config::stream.file_apps.c_str(), before), 0);
+  SimpleWeb::CaseInsensitiveMultimap headers {
+    {"Authorization", create_auth_header("testuser", "testpass")},
+    {"Content-Type", "application/json"},
+    {"Origin", std::format("https://localhost:{}", port)},
+  };
+  file_handler::fail_atomic_writes_for_testing(true);
+  EXPECT_TRUE(client->request("POST", "/apps-save-test", R"({"name":"Second","index":-1})", headers)->status_code.starts_with("400"));
+  EXPECT_EQ(file_handler::read_file(config::stream.file_apps.c_str()), before);
+  EXPECT_TRUE(client->request("DELETE", "/apps-delete-test/0", "", headers)->status_code.starts_with("400"));
+  EXPECT_EQ(file_handler::read_file(config::stream.file_apps.c_str()), before);
+  file_handler::fail_atomic_writes_for_testing(false);
+  EXPECT_TRUE(client->request("POST", "/apps-save-test", R"({"name":"Second","index":-1})", headers)->status_code.starts_with("200"));
+  EXPECT_EQ(nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()))["apps"].size(), 2U);
+  EXPECT_TRUE(client->request("DELETE", "/apps-delete-test/0", "", headers)->status_code.starts_with("200"));
+  EXPECT_EQ(nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()))["apps"].size(), 1U);
+}
+
+TEST_F(ConfigHttpTest, ClientManagementReportsPersistenceErrorsWithoutRevokingTheClient) {
+  const auto original = config::nvhttp.file_state;
+  const bool fresh = config::sunshine.flags[config::flag::FRESH_STATE];
+  auto restore = util::fail_guard([&] {
+    nvhttp::test_support::reset_client_state();
+    config::nvhttp.file_state = original;
+    config::sunshine.flags[config::flag::FRESH_STATE] = fresh;
+  });
+  nvhttp::test_support::reset_client_state();
+  config::sunshine.flags[config::flag::FRESH_STATE] = false;
+  config::nvhttp.file_state = (test_web_dir / "clients.json").string();
+  const auto certificate = crypto::gen_creds("persisted client", 2048).x509;
+  const auto uuid = nvhttp::test_support::add_client("client", certificate, true);
+  ASSERT_FALSE(uuid.empty());
+  config::nvhttp.file_state = (test_web_dir / "missing" / "clients.json").string();
+  SimpleWeb::CaseInsensitiveMultimap headers {
+    {"Authorization", create_auth_header("testuser", "testpass")},
+    {"Content-Type", "application/json"},
+    {"Origin", std::format("https://localhost:{}", port)},
+  };
+  const auto payload = nlohmann::json {{"uuid", uuid}, {"enabled", false}}.dump();
+  for (const auto *endpoint : {"/client-update-test", "/client-unpair-test", "/client-unpair-all-test"}) {
+    auto response = client->request("POST", endpoint, payload, headers);
+    EXPECT_TRUE(response->status_code.starts_with("400")) << endpoint;
+    EXPECT_EQ(nvhttp::get_all_clients().size(), 1U);
+    EXPECT_TRUE(nvhttp::get_all_clients()[0]["enabled"].get<bool>());
+  }
 }
 
 TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {

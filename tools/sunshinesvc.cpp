@@ -5,12 +5,14 @@
 #define WIN32_LEAN_AND_MEAN
 #include <array>
 #include <format>
+#include <fstream>
 #include <string>
 #include <Windows.h>
 #include <WtsApi32.h>
 
 // local includes
 #include "src/logging.h"
+#include "src/session_host_policy.h"
 
 // PROC_THREAD_ATTRIBUTE_JOB_LIST is currently missing from MinGW headers
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -23,6 +25,26 @@ HANDLE stop_event;
 HANDLE session_change_event;
 
 constexpr auto SERVICE_NAME = "SunshineService";
+
+/** @brief Read shared Sunshine preferences relative to the installation directory. */
+session_host::policy_t HostingPolicy() {
+  static session_host::policy_cache_t cache;
+  std::ifstream input("config/sunshine.conf");
+  return cache.update(input);
+}
+
+/** @brief Check whether the configured policy permits this local console session. */
+bool ShouldHostConsoleSession(DWORD session) {
+  if (HostingPolicy().prelogin) {
+    return true;
+  }
+  LPWSTR username = nullptr;
+  DWORD size = 0;
+  const bool logged_in = WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSUserName, &username, &size) &&
+                         username != nullptr && username[0] != L'\0';
+  WTSFreeMemory(username);
+  return logged_in;
+}
 
 /**
  * @brief Handle service control and console-session events from the Windows service manager.
@@ -40,7 +62,7 @@ DWORD WINAPI HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID, LPVOID) {
     case SERVICE_CONTROL_SESSIONCHANGE:
       // If a new session connects to the console, restart Sunshine
       // to allow it to spawn inside the new console session.
-      if (dwEventType == WTS_CONSOLE_CONNECT) {
+      if (dwEventType == WTS_CONSOLE_CONNECT || dwEventType == WTS_SESSION_LOGON || dwEventType == WTS_SESSION_LOGOFF) {
         SetEvent(session_change_event);
       }
       return NO_ERROR;
@@ -271,10 +293,12 @@ VOID WINAPI ServiceMain(DWORD, LPTSTR *) {
   service_status.dwCurrentState = SERVICE_RUNNING;
   SetServiceStatus(service_status_handle, &service_status);
 
-  // Loop every 3 seconds until the stop event is set or Sunshine.exe is running
-  while (WaitForSingleObject(stop_event, 3000) != WAIT_OBJECT_0) {
+  SetEnvironmentVariableW(L"SUNSHINE_SESSION_HOST_MANAGED", L"1");
+  // Service installation grants privileges; normal Sunshine preferences decide
+  // whether a worker may run before sign-in, and can be changed from the Web UI.
+  while (WaitForSingleObject(stop_event, HostingPolicy().poll_ms) != WAIT_OBJECT_0) {
     auto console_session_id = WTSGetActiveConsoleSessionId();
-    if (console_session_id == 0xFFFFFFFF) {
+    if (console_session_id == 0xFFFFFFFF || !ShouldHostConsoleSession(console_session_id)) {
       // No console session yet
       continue;
     }
@@ -305,9 +329,17 @@ VOID WINAPI ServiceMain(DWORD, LPTSTR *) {
     do {
       // Wait for the stop event to be set, Sunshine.exe to terminate, or the console session to change
       const std::array<HANDLE, 3> wait_objects = {stop_event, process_info.hProcess, session_change_event};
-      switch (WaitForMultipleObjects(wait_objects.size(), wait_objects.data(), FALSE, INFINITE)) {
+      switch (WaitForMultipleObjects(wait_objects.size(), wait_objects.data(), FALSE, HostingPolicy().poll_ms)) {
+        case WAIT_TIMEOUT:
+          if (ShouldHostConsoleSession(console_session_id)) {
+            still_running = true;
+            continue;
+          }
+          TerminateSunshine(console_token, process_info);
+          still_running = false;
+          break;
         case WAIT_OBJECT_0 + 2:
-          if (WTSGetActiveConsoleSessionId() == console_session_id) {
+          if (WTSGetActiveConsoleSessionId() == console_session_id && ShouldHostConsoleSession(console_session_id)) {
             // The active console session didn't actually change. Let Sunshine keep running.
             still_running = true;
             continue;
@@ -323,9 +355,13 @@ VOID WINAPI ServiceMain(DWORD, LPTSTR *) {
           {
             // Sunshine terminated itself.
 
-            if (DWORD exit_code; GetExitCodeProcess(process_info.hProcess, &exit_code) && exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
-              // Sunshine is asking for us to shut down, so gracefully stop ourselves.
-              SetEvent(stop_event);
+            if (DWORD exit_code; GetExitCodeProcess(process_info.hProcess, &exit_code)) {
+              if (exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
+                // Sunshine is asking for us to shut down, so gracefully stop ourselves.
+                SetEvent(stop_event);
+              } else if (exit_code != 0) {
+                WaitForSingleObject(stop_event, HostingPolicy().retry_ms);
+              }
             }
             still_running = false;
             break;

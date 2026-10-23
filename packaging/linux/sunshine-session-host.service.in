@@ -1,0 +1,16 @@
+[Unit]
+Description=Sunshine active X11 session host (including sign-in screen)
+After=systemd-logind.service display-manager.service network.target
+Wants=systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 @CMAKE_INSTALL_FULL_DATADIR@/sunshine/sunshine-session-host.py --config /etc/sunshine/session-host.conf
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=12
+UMask=0077
+
+[Install]
+WantedBy=graphical.target

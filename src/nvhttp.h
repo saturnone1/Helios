@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,6 +30,13 @@
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
 namespace nvhttp {
+
+  /**
+   * @brief Check current pairing authorization for an RTSP handshake.
+   * @param cert PEM certificate from the authenticated launch request.
+   * @return Whether the certificate is still enabled and paired.
+   */
+  bool is_client_authorized(std::string_view cert);
 
   /**
    * @brief The protocol version.
@@ -392,6 +400,16 @@ namespace nvhttp {
    * @brief Test-only accessors for paired-client authorization state.
    */
   namespace test_support {
+    /** @brief Hardware-free callbacks used to exercise real launch and resume handlers. */
+    struct launch_hooks_t {
+      std::function<int()> running_app;  ///< Report an existing app without launching processes.
+      std::function<void()> configure_display;  ///< Observe display preparation.
+      std::function<bool()> probe_failed;  ///< Supply encoder probe success or failure.
+      std::function<void()> revert_display;  ///< Observe display rollback.
+    };
+
+    /** @brief Install isolated launch callbacks; an empty value restores production behavior. */
+    void set_launch_hooks(launch_hooks_t hooks);
     /**
      * @brief Create the production HTTPS server and expose its callback lifetime guard.
      *
@@ -403,7 +421,8 @@ namespace nvhttp {
     std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_https_server(
       const std::string &certificate_file,
       const std::string &private_key_file,
-      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope
+      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope,
+      bool verify_clients = false
     );
 
     /**

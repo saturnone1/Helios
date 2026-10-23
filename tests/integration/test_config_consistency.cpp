@@ -437,7 +437,8 @@ TEST_F(ConfigConsistencyTest, KeybindingsAreAvailableInWebUi) {
   EXPECT_NE(selectContent.find("{{ keyCode.code }} ({{ keyCode.description }})"), std::string::npos);
   EXPECT_NE(content.find("@click=\"addKeybinding\""), std::string::npos);
   EXPECT_NE(content.find("@click=\"removeKeybinding(index)\""), std::string::npos);
-  EXPECT_NE(content.find("windows/win32/inputdev/virtual-key-codes"), std::string::npos);
+  // The complete local selector replaces the external reference on offline hosts.
+  EXPECT_EQ(content.find("windows/win32/inputdev/virtual-key-codes"), std::string::npos);
 
   const std::regex keyCodePattern(R"(keyCode\((0x[0-9A-F]{2}),)");
   const std::sregex_iterator keyCodeBegin(keyCodeContent.begin(), keyCodeContent.end(), keyCodePattern);

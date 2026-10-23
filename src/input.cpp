@@ -23,6 +23,7 @@ extern "C" {
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 // lib includes
 #include <boost/endian/buffers.hpp>
@@ -170,12 +171,22 @@ namespace input {
   struct key_press_state_t {
     bool pressed = false;  ///< Whether the key is held.
     bool extended = false;  ///< Whether its press identified an extended key.
+    std::unordered_set<const input_t *> owners;  ///< Clients still holding this key.
   };
 
   static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
-  static std::array<std::uint8_t, 5> mouse_press {};
+  static std::array<std::size_t, BUTTON_X2 + 1> mouse_press {};  ///< Number of clients holding each protocol button (IDs start at one).
+  static std::array<bool, BUTTON_X2 + 1> mouse_sent_pressed {};  ///< Actual platform state, including deferred releases.
 
   static platf::input_t platf_input;
+
+  /** @brief Emit a mouse transition and retain its actual platform state. */
+  void emit_mouse_button(int button, bool release) {
+    platf::button_mouse(platf_input, button, release);
+    if (button > 0 && button < mouse_sent_pressed.size()) {
+      mouse_sent_pressed[button] = !release;
+    }
+  }
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Recorder that unit tests install in place of the platform keyboard.
@@ -305,6 +316,7 @@ namespace input {
 
     // Keep track of alt+ctrl+shift key combo
     int shortcutFlags {};  ///< Shortcut flags.
+    std::array<bool, BUTTON_X2 + 1> mouse_buttons {};  ///< Mouse buttons held by this client.
 
     modifier_state_t shift_keys;  ///< Client Shift keys contributing to the aggregate Shift flag.
     modifier_state_t control_keys;  ///< Client Control keys contributing to the aggregate Control flag.
@@ -925,12 +937,19 @@ namespace input {
     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
     auto button = util::endian::big(packet->button);
     if (button > 0 && button < mouse_press.size()) {
-      if (mouse_press[button] != release) {
+      if (input->mouse_buttons[button] != release) {
         // button state is already what we want
         return;
       }
 
-      mouse_press[button] = !release;
+      input->mouse_buttons[button] = !release;
+      if (release) {
+        if (--mouse_press[button] > 0) {
+          return;
+        }
+      } else if (mouse_press[button]++ > 0) {
+        return;
+      }
     }
     /**
      * When Moonlight sends mouse input through absolute coordinates,
@@ -948,14 +967,14 @@ namespace input {
      */
     if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
       auto f = [input, release]() {
+        input->mouse_left_button_timeout = nullptr;
         if (auto left_released = mouse_press[BUTTON_LEFT]; left_released) {
           // Already released left button
           return;
         }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
+        emit_mouse_button(BUTTON_LEFT, release);
 
         mouse_press[BUTTON_LEFT] = false;
-        input->mouse_left_button_timeout = nullptr;
       };
 
       input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(f), 10ms).task_id;
@@ -966,15 +985,16 @@ namespace input {
       button == BUTTON_RIGHT && !release &&
       input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
     ) {
-      platf::button_mouse(platf_input, BUTTON_RIGHT, false);
-      platf::button_mouse(platf_input, BUTTON_RIGHT, true);
+      emit_mouse_button(BUTTON_RIGHT, false);
+      emit_mouse_button(BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
+      input->mouse_buttons[BUTTON_RIGHT] = false;
 
       return;
     }
 
-    platf::button_mouse(platf_input, button, release);
+    emit_mouse_button(button, release);
   }
 
   /**
@@ -1135,6 +1155,29 @@ namespace input {
    * @param extended Whether the client identified an extended key.
    */
   void send_key_and_modifiers(uint16_t key_code, bool release, uint8_t flags, std::byte synthetic_modifiers, bool extended) {
+    // A temporary modifier must never release a modifier another client holds.
+    for (const auto &[key, state] : key_press) {
+      if (!state.pressed) {
+        continue;
+      }
+      switch (map_keycode(vk_from_kpid(key))) {
+        case VKEY_SHIFT:
+        case VKEY_LSHIFT:
+        case VKEY_RSHIFT:
+          synthetic_modifiers &= ~std::byte {MODIFIER_SHIFT};
+          break;
+        case VKEY_CONTROL:
+        case VKEY_LCONTROL:
+        case VKEY_RCONTROL:
+          synthetic_modifiers &= ~std::byte {MODIFIER_CTRL};
+          break;
+        case VKEY_MENU:
+        case VKEY_LMENU:
+        case VKEY_RMENU:
+          synthetic_modifiers &= ~std::byte {MODIFIER_ALT};
+          break;
+      }
+    }
     if (!release) {
       // Press any synthetic modifiers required for this key
       if ((synthetic_modifiers & std::byte {MODIFIER_SHIFT}) != std::byte {0}) {
@@ -1173,7 +1216,7 @@ namespace input {
    */
   void repeat_key(uint16_t key_code, uint8_t flags, std::byte synthetic_modifiers) {
     // If key no longer pressed, stop repeating
-    const auto state = key_press[make_kpid(key_code, flags)];
+    const auto &state = key_press[make_kpid(key_code, flags)];
     if (!state.pressed) {
       key_press_repeat_id = nullptr;
       return;
@@ -1222,14 +1265,28 @@ namespace input {
     }
 
     auto &state = key_press[make_kpid(keyCode, packet->flags)];
+    const bool held_by_client = state.owners.contains(input.get());
+    if (held_by_client == !release) {
+      return;
+    }
+    if (!release && input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
+      return;
+    }
+    if (release) {
+      state.owners.erase(input.get());
+      update_shortcutFlags(*input, keyCode, true);
+      if (!state.owners.empty()) {
+        return;
+      }
+    } else if (state.pressed) {
+      state.owners.insert(input.get());
+      update_shortcutFlags(*input, keyCode, false);
+      return;
+    }
     if (!state.pressed) {
       if (!release) {
         // A new key has been pressed down, we need to check for key combo's
         // If a key-combo has been pressed down, don't pass it through
-        if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
-          return;
-        }
-
         state.extended = (modifiers & MODIFIER_EXTENDED) != 0;
 
         if (key_press_repeat_id) {
@@ -1249,6 +1306,9 @@ namespace input {
     }
 
     state.pressed = !release;
+    if (!release) {
+      state.owners.insert(input.get());
+    }
 
     send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers, state.extended);
 
@@ -2269,11 +2329,29 @@ namespace input {
   /**
    * @brief Release every pressed mouse button tracked by Sunshine.
    */
-  void reset_mouse_buttons() {
-    for (int button = 0; button < mouse_press.size(); ++button) {
-      if (mouse_press[button]) {
-        platf::button_mouse(platf_input, button, true);
-        mouse_press[button] = false;
+  void reset_mouse_buttons(input_t *input = nullptr) {
+    for (int button = 1; button < mouse_press.size(); ++button) {
+      if (input) {
+        if (input->mouse_buttons[button]) {
+          input->mouse_buttons[button] = false;
+          --mouse_press[button];
+        }
+        if (mouse_press[button] > 0 || !mouse_sent_pressed[button]) {
+          continue;
+        }
+        emit_mouse_button(button, true);
+        continue;
+      }
+      if (mouse_sent_pressed[button]) {
+        emit_mouse_button(button, true);
+      }
+      mouse_press[button] = 0;
+    }
+    if (!input) {
+      auto &state = retained_input_state();
+      std::lock_guard lock {state.mutex};
+      for (const auto &[id, retained] : state.inputs) {
+        retained->mouse_buttons.fill(false);
       }
     }
   }
@@ -2281,8 +2359,15 @@ namespace input {
   /**
    * @brief Release every pressed keyboard key tracked by Sunshine.
    */
-  void reset_keyboard_keys() {
+  void reset_keyboard_keys(input_t *input = nullptr) {
     for (auto &[key, state] : key_press) {
+      if (input) {
+        if (!state.owners.erase(input) || !state.owners.empty()) {
+          continue;
+        }
+      } else {
+        state.owners.clear();
+      }
       if (state.pressed) {
         // key_press is keyed on the client's unmapped virtual-key code, but the press was
         // emitted through map_keycode(). Release the host key that actually went down,
@@ -2323,8 +2408,20 @@ namespace input {
    * @param input Retained stream input state to reset.
    */
   void reset_input_state(const std::shared_ptr<input_t> &input) {
-    reset_mouse_buttons();
-    reset_keyboard_keys();
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      // A bounded packet task may already have queued its next turn behind
+      // this reset. Discard the old connection's remaining presses as well.
+      input->input_queue.clear();
+    }
+    task_pool.cancel(input->mouse_left_button_timeout);
+    input->mouse_left_button_timeout = nullptr;
+    reset_mouse_buttons(input.get());
+    reset_keyboard_keys(input.get());
+    input->shortcutFlags = 0;
+    input->shift_keys = {};
+    input->control_keys = {};
+    input->alt_keys = {};
     reset_gamepads(input);
   }
 
@@ -2332,9 +2429,6 @@ namespace input {
    * @brief Reset the object to its initial empty state.
    */
   void reset(std::shared_ptr<input_t> &input) {
-    task_pool.cancel(key_press_repeat_id);
-    task_pool.cancel(input->mouse_left_button_timeout);
-
     // Ensure input is synchronous, by using the task_pool
     task_pool.push(reset_input_state, input);
   }
@@ -2531,6 +2625,25 @@ namespace input {
 
     void release_held_keys() {
       reset_keyboard_keys();
+    }
+
+    void release_client_input(const std::shared_ptr<input_t> &input) {
+      reset_input_state(input);
+    }
+
+    void send_mouse_button(std::shared_ptr<input_t> &input, std::uint32_t button, bool release) {
+      NV_MOUSE_BUTTON_PACKET packet {};
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+      packet.button = static_cast<std::uint8_t>(button);
+      ::input::passthrough(input, &packet);
+    }
+
+    std::size_t mouse_button_owners(std::uint32_t button) {
+      return button < mouse_press.size() ? mouse_press[button] : 0;
+    }
+
+    bool mouse_button_pressed(std::uint32_t button) {
+      return button < mouse_sent_pressed.size() && mouse_sent_pressed[button];
     }
 
     bool is_valid_input_packet(std::span<const std::uint8_t> packet) {

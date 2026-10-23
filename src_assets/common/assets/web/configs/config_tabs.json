@@ -5,6 +5,10 @@
     "options": {
       "locale": "ko",
       "sunshine_name": "",
+      "session_host_prelogin": "enabled",
+      "session_host_poll_ms": 250,
+      "session_host_retry_ms": 5000,
+      "session_host_seat": "",
       "min_log_level": 2,
       "global_prep_cmd": [],
       "notify_pre_releases": "disabled",

@@ -6,6 +6,7 @@
 
 // standard includes
 #include <filesystem>
+#include <sstream>
 #include <utility>
 
 // lib includes
@@ -84,6 +85,7 @@ namespace http {
    * @return 0 on success, non-zero on failure.
    */
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
+    std::lock_guard file_lock {file_handler::state_file_mutex()};
     pt::ptree outputTree;
 
     if (fs::exists(file)) {
@@ -100,7 +102,11 @@ namespace http {
     outputTree.put("salt", salt);
     outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
     try {
-      pt::write_json(file, outputTree);
+      std::ostringstream serialized;
+      pt::write_json(serialized, outputTree);
+      if (file_handler::write_file_atomic(file.c_str(), serialized.str()) != 0) {
+        return -1;
+      }
     } catch (std::exception &e) {
       BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
       return -1;
@@ -114,6 +120,7 @@ namespace http {
    * @brief Check whether the Web UI credentials file exists and is readable.
    */
   bool user_creds_exist(const std::string &file) {
+    std::lock_guard file_lock {file_handler::state_file_mutex()};
     if (!fs::exists(file)) {
       return false;
     }
@@ -135,12 +142,16 @@ namespace http {
    * @brief Reload the Web UI credentials from disk.
    */
   int reload_user_creds(const std::string &file) {
+    std::lock_guard file_lock {file_handler::state_file_mutex()};
     pt::ptree inputTree;
     try {
       pt::read_json(file, inputTree);
-      config::sunshine.username = inputTree.get<std::string>("username");
-      config::sunshine.password = inputTree.get<std::string>("password");
-      config::sunshine.salt = inputTree.get<std::string>("salt");
+      auto username = inputTree.get<std::string>("username");
+      auto password = inputTree.get<std::string>("password");
+      auto salt = inputTree.get<std::string>("salt");
+      config::sunshine.username = std::move(username);
+      config::sunshine.password = std::move(password);
+      config::sunshine.salt = std::move(salt);
     } catch (std::exception &e) {
       BOOST_LOG(error) << "loading user credentials: "sv << e.what();
       return -1;

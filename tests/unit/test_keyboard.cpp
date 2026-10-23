@@ -331,12 +331,18 @@ namespace {
    */
   class KeyboardPassthroughTest: public ::testing::Test {
   protected:
+    /** @brief Return the primary client for multi-client input regressions. */
+    std::shared_ptr<input::input_t> &stream() {
+      return stream_;
+    }
+
     /**
      * @brief Install a fake platform backend, a keyboard recorder, and a stream.
      */
     void SetUp() override {
       original_input_ = config::input;
       config::input.keyboard = true;
+      config::input.mouse = true;
       config::input.keybindings.clear();
       config::input.key_rightalt_to_key_win = false;
       // Keep every emission on the calling thread so the recorded order is deterministic.
@@ -461,6 +467,76 @@ TEST_F(KeyboardPassthroughTest, ForwardsEveryUnmodifiedKeyUnchanged) {
     release(key_code);
     EXPECT_EQ(taken(), (std::vector<std::string> {pressed(key_code), released(key_code)}));
   }
+}
+
+TEST_F(KeyboardPassthroughTest, DisconnectReleasesOnlyItsOwnKeysAndMouseButtons) {
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "independent-input-client");
+  press(VKEY_LSHIFT, MODIFIER_SHIFT);
+  input::testing::send_keyboard_packet(second, VKEY_B, 0, 0, false);
+  taken();
+  input::testing::send_mouse_button(stream(), 3, false);
+  input::testing::send_mouse_button(second, 3, false);
+  EXPECT_EQ(input::testing::mouse_button_owners(3), 2U);
+  input::testing::release_client_input(second);
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_B)}));
+  EXPECT_EQ(input::testing::mouse_button_owners(3), 1U);
+  press(VKEY_A, MODIFIER_SHIFT);
+  release(VKEY_A, MODIFIER_SHIFT);
+  release(VKEY_LSHIFT);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A), released(VKEY_LSHIFT)}));
+  input::testing::release_client_input(stream());
+  EXPECT_EQ(input::testing::mouse_button_owners(3), 0U);
+}
+
+TEST_F(KeyboardPassthroughTest, SharedKeyRemainsPressedUntilItsLastOwnerReleasesIt) {
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "shared-key-client");
+  press(VKEY_A);
+  input::testing::send_keyboard_packet(second, VKEY_A, 0, 0, false);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A)}));
+  input::testing::release_client_input(second);
+  EXPECT_TRUE(taken().empty());
+  release(VKEY_A);
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_A)}));
+  // A client that never pressed a key cannot release another client's key.
+  press(VKEY_LCONTROL, MODIFIER_CTRL);
+  taken();
+  input::testing::send_keyboard_packet(second, VKEY_LCONTROL, 0, 0, true);
+  input::testing::send_keyboard_packet(second, VKEY_B, MODIFIER_CTRL, 0, false);
+  input::testing::send_keyboard_packet(second, VKEY_B, MODIFIER_CTRL, 0, true);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_B), released(VKEY_B)}));
+  release(VKEY_LCONTROL);
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_LCONTROL)}));
+}
+
+TEST_F(KeyboardPassthroughTest, EveryMouseButtonKeepsItsLastOwnerAndReleasesOnDisconnect) {
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "all-mouse-buttons-client");
+  for (std::uint32_t button = 1; button <= 5; ++button) {
+    input::testing::send_mouse_button(stream(), button, false);
+    input::testing::send_mouse_button(second, button, false);
+    EXPECT_EQ(input::testing::mouse_button_owners(button), 2U);
+    EXPECT_TRUE(input::testing::mouse_button_pressed(button));
+  }
+  input::testing::release_client_input(stream());
+  for (std::uint32_t button = 1; button <= 5; ++button) {
+    EXPECT_EQ(input::testing::mouse_button_owners(button), 1U);
+    EXPECT_TRUE(input::testing::mouse_button_pressed(button));
+  }
+  input::testing::release_client_input(second);
+  for (std::uint32_t button = 1; button <= 5; ++button) {
+    EXPECT_EQ(input::testing::mouse_button_owners(button), 0U);
+    EXPECT_FALSE(input::testing::mouse_button_pressed(button));
+  }
+}
+
+TEST_F(KeyboardPassthroughTest, DisconnectCompletesAnUnsentDeferredLeftButtonRelease) {
+  input::testing::send_mouse_button(stream(), 1, false);
+  input::testing::send_mouse_button(stream(), 1, true);
+  EXPECT_EQ(input::testing::mouse_button_owners(1), 0U);
+  EXPECT_TRUE(input::testing::mouse_button_pressed(1));
+  input::testing::release_client_input(stream());
+  EXPECT_FALSE(input::testing::mouse_button_pressed(1));
+  input::testing::release_client_input(stream());
+  EXPECT_EQ(input::testing::mouse_button_owners(1), 0U);
 }
 
 TEST_F(KeyboardPassthroughTest, PreservesExtendedEnterOnReleaseAndDisconnect) {

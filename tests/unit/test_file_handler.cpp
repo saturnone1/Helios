@@ -7,7 +7,9 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <atomic>
 #include <format>
+#include <thread>
 
 // local includes
 #include <src/file_handler.h>
@@ -98,4 +100,47 @@ TEST_P(FileHandlerTests, ReadFileTest) {
 TEST(FileHandlerTests, ReadMissingFileTest) {
   // read missing file
   EXPECT_EQ(file_handler::read_file("non-existing-file.txt"), "");
+}
+
+TEST(FileHandlerTests, AtomicReplacementNeverExposesPartialContents) {
+  const auto path = std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / "atomic-settings.conf";
+  const auto name = path.string();
+  const std::string first(8192, 'a');
+  const std::string second(16384, 'b');
+  ASSERT_EQ(file_handler::write_file_atomic(name.c_str(), first), 0);
+  std::atomic_bool stopped {false};
+  std::atomic_bool complete {true};
+  std::jthread reader([&] {
+    while (!stopped) {
+      const auto observed = file_handler::read_file(name.c_str());
+      if (observed != first && observed != second) {
+        complete = false;
+      }
+    }
+  });
+  for (int i = 0; i < 100; ++i) {
+    // Windows may refuse replacement while a reader holds a non-delete-sharing handle.
+    // A failed replacement must still leave the previous complete file intact.
+    file_handler::write_file_atomic(name.c_str(), i % 2 ? first : second);
+  }
+  stopped = true;
+  reader.join();
+  EXPECT_TRUE(complete);
+  EXPECT_EQ(file_handler::write_file_atomic(name.c_str(), second), 0);
+  EXPECT_EQ(file_handler::read_file(name.c_str()), second);
+  std::filesystem::remove(path);
+}
+
+TEST(FileHandlerTests, AtomicWriteFailurePreservesDestinationAndRemovesTemporaryFiles) {
+  const auto directory = std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / "atomic-write-failure";
+  std::filesystem::create_directory(directory);
+  const auto path = directory.string();
+  EXPECT_EQ(file_handler::write_file_atomic(path.c_str(), "replacement"), -1);
+  EXPECT_TRUE(std::filesystem::is_directory(directory));
+  for (const auto &entry : std::filesystem::directory_iterator(directory.parent_path())) {
+    EXPECT_FALSE(entry.path().filename().string().starts_with("atomic-write-failure."));
+  }
+  std::filesystem::remove(directory);
+  const auto missing = (directory / "missing.conf").string();
+  EXPECT_EQ(file_handler::write_file_atomic(missing.c_str(), "replacement"), -1);
 }

@@ -44,6 +44,14 @@ else()
                 DESTINATION "${SYSTEMD_USER_UNIT_INSTALL_DIR}")
         install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.conf"
                 DESTINATION "${SYSTEMD_MODULES_LOAD_DIR}")
+        configure_file("${PROJECT_SOURCE_DIR}/packaging/linux/sunshine-session-host.service.in"
+                       "${CMAKE_CURRENT_BINARY_DIR}/sunshine-session-host.service" @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/sunshine-session-host.service"
+                DESTINATION "${SYSTEMD_SYSTEM_UNIT_INSTALL_DIR}")
+        install(PROGRAMS "${PROJECT_SOURCE_DIR}/packaging/linux/sunshine-session-host.py"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/sunshine")
+        install(FILES "${PROJECT_SOURCE_DIR}/packaging/linux/session-host.conf.example"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/sunshine")
     endif()
 endif()
 
@@ -120,6 +128,10 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             openssl >= 3.0.2, \
             pulseaudio-libs >= 10.0, \
             which >= 2.21")
+if(NOT SUNSHINE_BUILD_APPIMAGE AND NOT SUNSHINE_BUILD_FLATPAK AND NOT FREEBSD)
+    string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", python3 (>= 3.9)")
+    string(APPEND CPACK_RPM_PACKAGE_REQUIRES ", python3 >= 3.9")
+endif()
 list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         audio/opus
         ftp/curl

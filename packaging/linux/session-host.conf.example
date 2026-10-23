@@ -1,0 +1,12 @@
+# Opt-in system service; disable the normal per-user Sunshine autostart first.
+# This file is administrator-owned and never writable by desktop/greeter users.
+[host]
+binary = /usr/bin/sunshine
+state_home = /var/lib/sunshine-session
+# Login screen policy, seat and intervals are edited in Sunshine's Web UI.
+# Needed for /dev/uinput; adjust to the groups used by the distribution's rules.
+supplementary_groups = input
+
+# Optional trusted deployment environment, for example a nonstandard library path.
+# Active DISPLAY, XAUTHORITY and state location are always discovered by the host.
+[environment]

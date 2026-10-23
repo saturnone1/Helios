@@ -14,9 +14,16 @@
 #include <type_traits>
 #include <vector>
 
+// lib includes
+#include <boost/property_tree/json_parser.hpp>
+
 // local includes
 #include <src/config.h>
+#include <src/file_handler.h>
+#include <src/httpcommon.h>
 #include <src/nvhttp.h>
+#include <src/rtsp.h>
+#include <src/utility.h>
 
 namespace fs = std::filesystem;
 
@@ -39,6 +46,7 @@ protected:
     config::nvhttp.file_state = state_file.string();
     config::sunshine.flags[config::flag::FRESH_STATE] = false;
     nvhttp::test_support::reset_client_state();
+    rtsp_stream::terminate_sessions();
 
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
@@ -48,6 +56,7 @@ protected:
    * @brief Remove test state and restore the caller's configuration.
    */
   void TearDown() override {
+    rtsp_stream::terminate_sessions();
     nvhttp::test_support::reset_client_state();
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
@@ -183,20 +192,122 @@ TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
   ASSERT_FALSE(uuid.empty());
 
   std::atomic_bool operations_succeeded {true};
+  std::mutex error_mutex;
+  std::string persistence_error;
   std::vector<std::jthread> workers;
   for (std::size_t worker = 0; worker < 4; ++worker) {
-    workers.emplace_back([&operations_succeeded, uuid, certificate = credentials.x509, worker]() {
+    workers.emplace_back([&operations_succeeded, &error_mutex, &persistence_error, uuid, certificate = credentials.x509, worker]() {
       for (std::size_t iteration = 0; iteration < 8; ++iteration) {
-        if (!nvhttp::set_client_enabled(uuid, (worker + iteration) % 2 == 0)) {
+        try {
+          if (!nvhttp::set_client_enabled(uuid, (worker + iteration) % 2 == 0)) {
+            operations_succeeded = false;
+          }
+          static_cast<void>(nvhttp::test_support::authorize_client_certificate(certificate));
+        } catch (const std::exception &e) {
           operations_succeeded = false;
+          std::lock_guard lock {error_mutex};
+          persistence_error = e.what();
         }
-        static_cast<void>(nvhttp::test_support::authorize_client_certificate(certificate));
       }
     });
   }
   workers.clear();
 
-  EXPECT_TRUE(operations_succeeded);
+  EXPECT_TRUE(operations_succeeded) << persistence_error;
   ASSERT_TRUE(nvhttp::set_client_enabled(uuid, false));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, CredentialsAndPairingTransactionsPreserveEachOther) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("concurrent-credentials", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  std::atomic_bool succeeded {true};
+  std::jthread passwords([&]() {
+    for (int iteration = 0; iteration < 50; ++iteration) {
+      if (http::save_user_creds(config::nvhttp.file_state, "test-user", std::to_string(iteration)) != 0) {
+        succeeded = false;
+      }
+    }
+  });
+  std::jthread pairing([&]() {
+    try {
+      for (int iteration = 0; iteration < 50; ++iteration) {
+        if (!nvhttp::set_client_enabled(uuid, iteration % 2 == 0)) {
+          succeeded = false;
+        }
+      }
+    } catch (...) {
+      succeeded = false;
+    }
+  });
+  passwords.join();
+  pairing.join();
+  EXPECT_TRUE(succeeded);
+  boost::property_tree::ptree persisted;
+  boost::property_tree::read_json(config::nvhttp.file_state, persisted);
+  EXPECT_EQ(persisted.get<std::string>("username"), "test-user");
+  EXPECT_EQ(persisted.get<std::string>("password"), util::hex(crypto::hash("49" + persisted.get<std::string>("salt"))).to_string());
+  ASSERT_EQ(persisted.get_child("root.named_devices").size(), 1U);
+  EXPECT_FALSE(persisted.get_child("root.named_devices").front().second.get<bool>("enabled"));
+  nvhttp::test_support::reload_client_state();
+  EXPECT_FALSE(nvhttp::is_client_authorized(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, FailedPersistenceDoesNotChangeClientAuthorization) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("retained", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  const auto saved_path = config::nvhttp.file_state;
+  config::nvhttp.file_state = (fs::path(saved_path) / "missing" / "state.json").string();
+  EXPECT_THROW(nvhttp::set_client_enabled(uuid, false), std::exception);
+  EXPECT_TRUE(nvhttp::is_client_authorized(credentials.x509));
+  EXPECT_THROW(nvhttp::unpair_client(uuid), std::exception);
+  EXPECT_TRUE(nvhttp::is_client_authorized(credentials.x509));
+  EXPECT_THROW(nvhttp::erase_all_clients(), std::exception);
+  EXPECT_TRUE(nvhttp::is_client_authorized(credentials.x509));
+  EXPECT_TRUE(nvhttp::test_support::add_client("unsaved", crypto::gen_creds("unsaved", 2048).x509, true).empty());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 1U);
+  config::nvhttp.file_state = saved_path;
+  nvhttp::test_support::reload_client_state();
+  EXPECT_TRUE(nvhttp::is_client_authorized(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, RevocationCancelsOnlyTheMatchingPendingConnection) {
+  const auto first = test_utils::certificates::generate_ca_credentials("first");
+  const auto second = test_utils::certificates::generate_ca_credentials("second");
+  const auto first_uuid = nvhttp::test_support::add_client("first", first.x509, true);
+  const auto second_uuid = nvhttp::test_support::add_client("second", second.x509, true);
+  auto pending = std::make_shared<rtsp_stream::launch_session_t>();
+  pending->id = 70;
+  pending->client_cert = first.x509;
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(pending));
+  EXPECT_TRUE(nvhttp::unpair_client(second_uuid));
+  EXPECT_TRUE(rtsp_stream::launch_session_pending());
+  EXPECT_TRUE(nvhttp::set_client_enabled(first_uuid, false));
+  EXPECT_FALSE(rtsp_stream::launch_session_pending());
+  EXPECT_TRUE(nvhttp::set_client_enabled(first_uuid, true));
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(pending));
+  EXPECT_TRUE(nvhttp::unpair_client(first_uuid));
+  EXPECT_FALSE(rtsp_stream::launch_session_pending());
+}
+
+TEST_F(ClientAuthorizationTest, OverlappingHandshakesReportBusyAndKeepTheOriginalSession) {
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 80;
+  first->client_cert = "original";
+  auto second = std::make_shared<rtsp_stream::launch_session_t>();
+  second->id = 81;
+  second->client_cert = "overlapping";
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(first));
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(second));
+  rtsp_stream::terminate_sessions_by_cert(second->client_cert);
+  EXPECT_TRUE(rtsp_stream::launch_session_pending());
+  rtsp_stream::launch_session_clear(second->id);
+  EXPECT_TRUE(rtsp_stream::launch_session_pending());
+  rtsp_stream::launch_session_clear(first->id);
+  EXPECT_FALSE(rtsp_stream::launch_session_pending());
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(second));
+  rtsp_stream::terminate_sessions();
+  EXPECT_FALSE(rtsp_stream::launch_session_pending());
 }

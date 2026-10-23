@@ -14,6 +14,12 @@ include_directories("${CMAKE_SOURCE_DIR}")
 
 enable_testing()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME session_host
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unit/platform/linux/test_session_host.py" -v)
+endif()
+
 # Add GoogleTest directory to the project
 set(GTEST_SOURCE_DIR "${CMAKE_SOURCE_DIR}/third-party/lizardbyte-common/third-party/googletest")
 set(INSTALL_GTEST OFF)
