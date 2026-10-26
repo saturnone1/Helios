@@ -35,6 +35,9 @@ const prelogin = computed({
         </select>
         <p class="text-muted small">프로세스 실행 오류가 반복될 때만 사용합니다. 정상적인 세션 전환을 일부러 지연하지 않습니다.</p>
         <template v-if="platform === 'linux'">
+          <label for="session_host_stop_ms" class="form-label">이전 송출 프로세스 종료 유예</label>
+          <input id="session_host_stop_ms" class="form-control" type="number" min="100" max="60000" step="100" v-model.number="config.session_host_stop_ms" />
+          <p class="text-muted small">밀리초 단위입니다. 정상 종료를 기다리는 최대 시간이며, 먼저 종료되면 즉시 세션을 전환합니다.</p>
           <label for="session_host_seat" class="form-label">로컬 좌석 식별자</label>
           <input id="session_host_seat" class="form-control" v-model="config.session_host_seat" placeholder="자동 선택" maxlength="64" pattern="[A-Za-z0-9_-]*" />
           <p class="text-muted small">대부분 비워두면 됩니다. 여러 로컬 좌석이 있는 시스템에서만 지정합니다. 이 기능은 X11 세션을 지원합니다.</p>

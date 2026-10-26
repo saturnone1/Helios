@@ -61,11 +61,20 @@ Moonlight recovery, and a reboot without automatic login. Seat, polling interval
 and restart interval changes saved in Sunshine are picked up automatically;
 stream resolution/FPS/bitrate continue to come from normal host/client settings.
 
-The default polling interval is 0.25 seconds; two matching observations debounce
-partially created sessions. The Web UI stores `session_host_prelogin`,
-`session_host_poll_ms`, `session_host_retry_ms` and `session_host_seat` in the normal
+The default observation interval is 0.25 seconds; two matching observations debounce
+partially created sessions. A native logind monitor wakes observation immediately
+when sessions change. Stable session discovery is cached until a logind event or
+Xauthority change; if monitoring is unavailable, the configured polling interval
+is used instead. The Web UI stores `session_host_prelogin`,
+`session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms` and `session_host_seat` in the normal
 Sunshine configuration. An empty seat selects the first active local X11 seat
 reported by logind; no account, display number or VM-specific seat is assumed.
+The worker stop grace period defaults to 8 seconds and is configurable in the
+same advanced settings; a worker that exits earlier does not incur that delay.
+X11 resolution changes target the configured capture output, preserve the other
+monitors' modes and positions, and restore the original mode after streaming.
+Screen-only RandR drivers are supported only when one output is active. Mirrored
+outputs sharing a controller cannot be resized independently and are left unchanged.
 If the old X server exits before Sunshine can send its termination notification,
 client-side silence detection also contributes to recovery time. In Moonlight's
 workspace common settings, `연결 복구 시간` exposes silence detection (default

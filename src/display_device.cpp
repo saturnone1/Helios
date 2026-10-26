@@ -967,7 +967,7 @@ namespace display_device {
                                (video_config.capture.empty() && std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"));
       if (x11_session && parsed_config->m_resolution) {
         const auto &size = *parsed_config->m_resolution;
-        if (platf::x11::set_resolution(size.m_width, size.m_height)) {
+        if (platf::x11::set_resolution(size.m_width, size.m_height, video_config.output_name)) {
           BOOST_LOG(info) << "X11 display resolution applied: " << size.m_width << 'x' << size.m_height;
         } else {
           BOOST_LOG(error) << "X11 display resolution is unavailable: " << size.m_width << 'x' << size.m_height;

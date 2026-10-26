@@ -16,6 +16,7 @@ namespace session_host {
     bool prelogin = true;  ///< Allow streaming before a user signs in.
     int poll_ms = 250;  ///< Active-session observation interval.
     int retry_ms = 5000;  ///< Backoff after an unexpectedly exited worker.
+    int stop_ms = 8000;  ///< Grace period before forcing an old Linux worker to stop.
     std::string seat;  ///< Empty selects the installation's automatic seat.
   };
 
@@ -59,6 +60,8 @@ namespace session_host {
         result.poll_ms = integer(value, 200, 5000);
       } else if (key == "session_host_retry_ms") {
         result.retry_ms = integer(value, 250, 60000);
+      } else if (key == "session_host_stop_ms") {
+        result.stop_ms = integer(value, 100, 60000);
       } else if (key == "session_host_seat") {
         if (value.size() > 64 || value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != value.npos) {
           throw std::invalid_argument("Invalid local seat identifier");

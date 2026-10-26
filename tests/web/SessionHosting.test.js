@@ -15,6 +15,11 @@ describe('Sunshine sign-in screen settings', () => {
       expect(config.session_host_retry_ms).toBe(2000)
       expect(wrapper.get('details').attributes('open')).toBeUndefined()
       expect(wrapper.find('#session_host_seat').exists()).toBe(platform === 'linux')
+      expect(wrapper.find('#session_host_stop_ms').exists()).toBe(platform === 'linux')
+      if (platform === 'linux') {
+        await wrapper.get('#session_host_stop_ms').setValue('1500')
+        expect(config.session_host_stop_ms).toBe(1500)
+      }
       expect(wrapper.text()).toContain('현재 로그인 화면에 연결 중이라면')
     })
   }

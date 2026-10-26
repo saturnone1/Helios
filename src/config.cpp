@@ -1970,7 +1970,7 @@ namespace config {
 
     // Session hosting preferences are consumed live by the native service, not
     // by a streaming worker. Keep them in the same user-visible config file.
-    for (const auto *key : {"session_host_prelogin", "session_host_poll_ms", "session_host_retry_ms", "session_host_seat"}) {
+    for (const auto *key : {"session_host_prelogin", "session_host_poll_ms", "session_host_retry_ms", "session_host_stop_ms", "session_host_seat"}) {
       vars.erase(key);
     }
     if (sunshine.min_log_level <= 3) {

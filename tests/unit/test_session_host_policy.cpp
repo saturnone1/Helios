@@ -17,6 +17,7 @@ TEST(SessionHostPolicyTest, DefaultsAndExplicitPreferences) {
   EXPECT_TRUE(defaults.prelogin);
   EXPECT_EQ(defaults.poll_ms, 250);
   EXPECT_EQ(defaults.retry_ms, 5000);
+  EXPECT_EQ(defaults.stop_ms, 8000);
   EXPECT_TRUE(defaults.seat.empty());
   std::istringstream explicit_values("# comment\n\nignored\n other = value\n session_host_prelogin = disabled # comment\r\n session_host_poll_ms = 1000\nsession_host_retry_ms=2000\nsession_host_seat=seat-other\n");
   const auto explicit_policy = session_host::read(explicit_values);
@@ -24,6 +25,10 @@ TEST(SessionHostPolicyTest, DefaultsAndExplicitPreferences) {
   EXPECT_EQ(explicit_policy.poll_ms, 1000);
   EXPECT_EQ(explicit_policy.retry_ms, 2000);
   EXPECT_EQ(explicit_policy.seat, "seat-other");
+  std::istringstream stop("session_host_stop_ms=1500\n");
+  EXPECT_EQ(session_host::read(stop).stop_ms, 1500);
+  std::istringstream invalid_stop("session_host_stop_ms=99\n");
+  EXPECT_THROW(session_host::read(invalid_stop), std::invalid_argument);
 }
 
 TEST(SessionHostPolicyTest, RejectsUnreadableAndFailedStreamsWithoutChangingDefaults) {

@@ -34,12 +34,71 @@ class SessionDiscoveryTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_stable_session_is_cached_until_authority_or_login_changes(self):
+        session = self.discover()
+        monitor = mock.Mock()
+        monitor.changed.return_value = False
+        with mock.patch.object(host, "SessionMonitor", return_value=monitor), \
+                mock.patch.object(host, "discover_seat", return_value=session) as discover:
+            observer = host.SessionObserver()
+            self.assertEqual(observer.poll(""), session)
+            self.assertEqual(observer.poll(""), session)
+            self.assertEqual(discover.call_count, 1)
+            self.auth.write_bytes(b"changed authorization cookie")
+            observer.poll("")
+            self.assertEqual(discover.call_count, 2)
+            monitor.changed.return_value = True
+            observer.poll("")
+            self.assertEqual(discover.call_count, 3)
+            observer.close()
+            monitor.close.assert_called_once()
+
+    def test_missing_authorization_retries_without_waiting_for_another_login_event(self):
+        monitor = mock.Mock()
+        monitor.changed.return_value = False
+        session = self.discover()
+        with mock.patch.object(host, "SessionMonitor", return_value=monitor), \
+                mock.patch.object(host, "discover_seat", side_effect=[None, session]) as discover:
+            observer = host.SessionObserver()
+            self.assertIsNone(observer.poll(""))
+            self.assertEqual(observer.poll(""), session)
+            self.assertEqual(discover.call_count, 2)
+            observer.close()
+
+    def test_monitor_failure_falls_back_to_configured_polling(self):
+        monitor = mock.Mock()
+        monitor.changed.side_effect = OSError("monitor disconnected")
+        with mock.patch.object(host, "SessionMonitor", return_value=monitor), \
+                mock.patch.object(host, "discover_seat", return_value=self.discover()) as discover, \
+                mock.patch.object(host.time, "sleep") as sleep:
+            observer = host.SessionObserver()
+            observer.poll("")
+            observer.poll("seat-other")
+            observer.wait(0.7)
+            self.assertEqual(discover.call_count, 2)
+            monitor.close.assert_called_once()
+            sleep.assert_called_once_with(0.7)
+
+    def test_native_login_monitor_releases_descriptor(self):
+        try:
+            monitor = host.SessionMonitor()
+        except OSError:
+            self.skipTest("systemd login monitor is unavailable")
+        self.assertGreaterEqual(monitor.fd, 0)
+        self.assertIsInstance(monitor.changed(), bool)
+        monitor.close()
+        monitor.close()
+
     def test_sunshine_web_preferences_are_bounded_and_command_free(self):
         defaults = host.hosting_policy("")
         self.assertTrue(defaults["prelogin"])
         self.assertEqual(defaults["poll"], 0.25)
+        self.assertEqual(host.hosting_policy("session_host_stop_ms=250")["stop"], 0.25)
+        for invalid in ("session_host_stop_ms=99", "session_host_stop_ms=60001"):
+            with self.assertRaises(ValueError):
+                host.hosting_policy(invalid)
         explicit = host.hosting_policy("session_host_prelogin=disabled\nsession_host_poll_ms=1000\nsession_host_retry_ms=2000\nsession_host_seat=seat-other\nbinary=/untrusted\n")
-        self.assertEqual(explicit, {"prelogin": False, "poll": 1.0, "retry": 2.0, "seat": "seat-other"})
+        self.assertEqual(explicit, {"prelogin": False, "poll": 1.0, "retry": 2.0, "stop": 8.0, "seat": "seat-other"})
         for invalid in ("session_host_prelogin=yes", "session_host_poll_ms=199", "session_host_poll_ms=5001", "session_host_retry_ms=249", "session_host_retry_ms=60001", "session_host_poll_ms=250.5", "session_host_seat=../seat"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 host.hosting_policy(invalid)
@@ -247,6 +306,7 @@ class SessionDiscoveryTest(unittest.TestCase):
             return worker
 
         with mock.patch.object(sys, "argv", ["session-host", "--config", str(config)]), \
+                mock.patch.object(host, "SessionMonitor", side_effect=OSError("test fallback")), \
                 mock.patch.object(host, "discover_seat", side_effect=lambda _seat: observations[step[0]]), \
                 mock.patch.object(host.time, "sleep", side_effect=sleep), \
                 mock.patch.object(host.signal, "signal", side_effect=lambda sig, fn: handlers.update({sig: fn})), \

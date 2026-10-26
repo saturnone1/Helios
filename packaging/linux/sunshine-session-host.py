@@ -9,6 +9,7 @@ This is an explicitly enabled alternative to the per-user Sunshine service.
 import argparse
 import configparser
 import ctypes
+import ctypes.util
 import dataclasses
 import grp
 import logging
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -49,7 +51,8 @@ def hosting_policy(text):
     if not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", seat):
         raise ValueError("Invalid local seat identifier")
     return {"prelogin": prelogin == "enabled", "poll": interval("session_host_poll_ms", 250, 200, 5000),
-            "retry": interval("session_host_retry_ms", 5000, 250, 60000), "seat": seat}
+            "retry": interval("session_host_retry_ms", 5000, 250, 60000),
+            "stop": interval("session_host_stop_ms", 8000, 100, 60000), "seat": seat}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +130,96 @@ def discover_seat(seat):
     return None
 
 
+class SessionMonitor:
+    """Wake on systemd login/session changes without starting helper processes."""
+
+    def __init__(self):
+        library = ctypes.util.find_library("systemd")
+        if not library:
+            raise OSError("systemd login monitoring is unavailable")
+        self.library = ctypes.CDLL(library)
+        self.handle = ctypes.c_void_p()
+        self.library.sd_login_monitor_new.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+        self.library.sd_login_monitor_new.restype = ctypes.c_int
+        self.library.sd_login_monitor_get_fd.argtypes = [ctypes.c_void_p]
+        self.library.sd_login_monitor_get_fd.restype = ctypes.c_int
+        self.library.sd_login_monitor_flush.argtypes = [ctypes.c_void_p]
+        self.library.sd_login_monitor_flush.restype = ctypes.c_int
+        self.library.sd_login_monitor_unref.argtypes = [ctypes.c_void_p]
+        self.library.sd_login_monitor_unref.restype = ctypes.c_void_p
+        result = self.library.sd_login_monitor_new(None, ctypes.byref(self.handle))
+        if result < 0:
+            raise OSError(-result, os.strerror(-result))
+        self.fd = self.library.sd_login_monitor_get_fd(self.handle)
+        if self.fd < 0:
+            self.close()
+            raise OSError("Cannot obtain session monitor descriptor")
+
+    def changed(self, timeout=0):
+        """Wait for login metadata changes and acknowledge the notification."""
+        if not select.select([self.fd], [], [], timeout)[0]:
+            return False
+        result = self.library.sd_login_monitor_flush(self.handle)
+        if result < 0:
+            raise OSError(-result, os.strerror(-result))
+        return True
+
+    def close(self):
+        """Release the login monitor and its descriptor exactly once."""
+        if self.handle:
+            self.library.sd_login_monitor_unref(self.handle)
+            self.handle = ctypes.c_void_p()
+
+
+class SessionObserver:
+    """Cache stable session authorization; rediscover on OS or authority changes."""
+
+    def __init__(self):
+        self.selected = None
+        self.seat = None
+        self.dirty = True
+        try:
+            self.monitor = SessionMonitor()
+        except (OSError, AttributeError):
+            self.monitor = None
+
+    def poll(self, seat):
+        """Resolve changed sessions while retaining bounded polling as a fallback."""
+        if self.monitor:
+            try:
+                self.dirty = self.monitor.changed() or self.dirty
+            except OSError:
+                self.close()
+        refresh = self.monitor is None or self.dirty or self.seat != seat or self.selected is None
+        if self.selected is not None and not refresh:
+            try:
+                info = Path(self.selected.authority).stat()
+                refresh = (info.st_ino, info.st_mtime_ns, info.st_size) != self.selected.authority_stamp
+            except OSError:
+                refresh = True
+        if refresh:
+            self.selected = discover_seat(seat)
+            self.seat = seat
+            self.dirty = False
+        return self.selected
+
+    def wait(self, seconds):
+        """Wake immediately on session changes; use the configured timer otherwise."""
+        if self.monitor:
+            try:
+                self.dirty = self.monitor.changed(seconds) or self.dirty
+                return
+            except OSError:
+                self.close()
+        time.sleep(seconds)
+
+    def close(self):
+        """Close the monitor, enabling safe polling after a monitoring failure."""
+        if self.monitor:
+            self.monitor.close()
+            self.monitor = None
+
+
 def worker_environment(session, state_home, extra):
     """Build a minimal worker environment with the selected user's audio bus."""
     account = pwd.getpwuid(session.uid)
@@ -192,7 +285,7 @@ def reap_exited_children(worker):
             worker.returncode = os.waitstatus_to_exitcode(status)
 
 
-def stop_worker(worker):
+def stop_worker(worker, grace=8.0):
     """Stop the worker and its process group before switching credentials."""
     if worker is None:
         return
@@ -201,7 +294,7 @@ def stop_worker(worker):
     except ProcessLookupError:
         pass
     try:
-        worker.wait(timeout=8)
+        worker.wait(timeout=grace)
     except subprocess.TimeoutExpired:
         pass
     # A successful wait only proves that the group leader exited. Descendants
@@ -252,6 +345,7 @@ def main():
     current = None
     candidate = None
     restart_after = 0
+    observer = SessionObserver()
     try:
         while not stopping:
             reap_exited_children(worker)
@@ -265,23 +359,23 @@ def main():
                 logging.warning("Keeping the last valid session hosting preferences")
             poll, retry = policy["poll"], policy["retry"]
             try:
-                selected = discover_seat(policy["seat"])
+                selected = observer.poll(policy["seat"])
                 selected = permitted_session(selected, policy)
             except (OSError, ValueError, subprocess.SubprocessError):
                 selected = None
             # Require two matching observations so half-created sessions settle.
             if selected != candidate:
                 candidate = selected
-                time.sleep(poll)
+                observer.wait(poll)
                 continue
             if selected != current:
-                stop_worker(worker)
+                stop_worker(worker, grace=policy["stop"])
                 worker = None
                 current = selected
                 restart_after = 0
             if worker is not None and worker.poll() is not None:
                 logging.info("Worker exited (%s); retrying in %.1fs", worker.returncode, retry)
-                stop_worker(worker)
+                stop_worker(worker, grace=policy["stop"])
                 worker = None
                 restart_after = time.monotonic() + retry
             if current is not None and worker is None and time.monotonic() >= restart_after:
@@ -301,9 +395,10 @@ def main():
                 except OSError as error:
                     logging.error("Cannot start worker: %s; retrying in %.1fs", error, retry)
                     restart_after = time.monotonic() + retry
-            time.sleep(poll)
+            observer.wait(poll)
     finally:
-        stop_worker(worker)
+        observer.close()
+        stop_worker(worker, grace=policy["stop"])
 
 
 if __name__ == "__main__":
