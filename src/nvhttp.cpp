@@ -24,6 +24,7 @@
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
+#include "clipboard.h"
 #include "config.h"
 #include "display_device.h"
 #include "file_handler.h"
@@ -1741,6 +1742,32 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  /**
+   * @brief Exchange plain UTF-8 text only with the authenticated owner of an active stream.
+   * @param response JSON response with a revision and optional clipboard text.
+   * @param request Bounded JSON body; never log its contents or accept file/image formats.
+   */
+  void clipboard_exchange(resp_https_t response, req_https_t request) {
+    const SimpleWeb::CaseInsensitiveMultimap headers {{"Content-Type", "application/json; charset=utf-8"}, {"Cache-Control", "no-store"}};
+    const auto fail = [&](SimpleWeb::StatusCode status) {
+      response->write(status, "{}", headers);
+    };
+    auto peer = https_server_t::peer_certificate(request);
+    if (!peer || !config::input.keyboard || !rtsp_stream::has_session_for_cert(crypto::pem(peer))) {
+      fail(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+    if (request->content.size() > clipboard::MAX_BODY_BYTES) {
+      fail(SimpleWeb::StatusCode::client_error_payload_too_large);
+      return;
+    }
+    static std::mutex mutex;
+    static clipboard::state_t state {uuid_util::uuid_t::generate().string()};
+    std::lock_guard lock {mutex};
+    const auto result = clipboard::exchange_json(state, request->content.string(), clipboard::read_text, clipboard::write_text);
+    response->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body, headers);
+  }
+
   void setup(const std::string &pkey, const std::string &cert) {
     conf_intern.pkey = pkey;
     conf_intern.servercert = cert;
@@ -1778,6 +1805,7 @@ namespace nvhttp {
     bool host_audio {};
 
     https_server_t https_server {config::nvhttp.cert, config::nvhttp.pkey};
+    https_server.config.max_request_streambuf_size = clipboard::MAX_BODY_BYTES + 8192;
     http_server_t http_server;
 
     // Verify certificates after establishing connection
@@ -1854,6 +1882,7 @@ namespace nvhttp {
       resume(host_audio, resp, req);
     };
     https_server.resource["^/cancel$"]["GET"] = cancel;
+    https_server.resource["^/clipboard$"]["POST"] = clipboard_exchange;
 
     // Keep-alive requests must be authorized again after a pairing is revoked.
     https_server.protect_resources();
@@ -2021,6 +2050,7 @@ namespace nvhttp {
           bool host_audio = false;
           resume(host_audio, std::move(response), std::move(request));
         };
+        server->resource["^/clipboard$"]["POST"] = clipboard_exchange;
         server->protect_resources();
       }
       handler_scope = server->handler_runner;

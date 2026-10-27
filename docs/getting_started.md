@@ -810,6 +810,50 @@ Additional information:
   }
 }
 
+### Text clipboard sharing
+
+This fork supports two-way plain-text clipboard sharing with the matching
+Moonlight build. Copy text normally and paste with **Ctrl+V**. In Moonlight's
+workspace, sharing follows the selected input-enabled session. Both applications
+must be updated; older clients and hosts retain their existing streaming behavior.
+
+The Moonlight **Share text clipboard with the active session** setting is enabled
+by default. Disabling Sunshine keyboard input also disables clipboard exchange.
+The host accepts clipboard requests only from a paired, enabled client that owns
+a running stream, using the existing authenticated HTTPS port.
+
+On Linux, install `xclip` for an X11 desktop, or `wl-clipboard` for a Wayland
+desktop. Sunshine must run with the desktop user's display authorization and,
+on Wayland, access to that compositor's clipboard protocols. A headless process,
+a greeter without clipboard access, or a compositor without the required
+clipboard protocol cannot provide sharing. Sandboxed packages must also expose
+the utilities and display connection. Windows needs access to the interactive
+user desktop; a process confined to service session 0 cannot use its clipboard.
+
+Only plain text up to 1 MiB is supported, including Unicode and newlines. Files,
+images, HTML and other rich formats are not exchanged. Clipboard contents are
+not logged. Connection and pane activation preserve existing clipboard contents;
+later copies synchronize, and an explicit paste can send previously copied local
+text. Concurrent changes are checked against a clipboard revision to avoid
+applying a stale background write.
+
+### Custom Windows build packaging
+
+For the Clang 21 / MinGW UCRT / libstdc++ 16 Windows build, use LLD 21.1.8
+instead of GNU ld 2.43.1. In the affected build, GNU ld emitted `HIGHLOW`
+base relocations for native thread-local storage offsets. Windows address
+randomization then changed a fixed TLS offset, causing an access violation in
+`std::uncaught_exceptions()` before logging and the web interface started.
+Relinking Sunshine and its service/helper executables with LLD removed those
+incorrect relocations. Keep ASLR, high-entropy virtual addresses, and NX enabled.
+
+For a GNU-targeting Clang toolchain, select LLD with `-fuse-ld=lld` in the linker
+flags before configuring CMake, and refresh cached linker flags when changing an
+existing build directory. The custom build was checked by applying PE base
+relocations to the executable bytes at the reported crash load address and
+confirming that the TLS offset remained unchanged. This is a static regression
+check; it does not replace startup validation on the target Windows PC.
+
 ### Tutorials and Guides
 Tutorial videos are available [here](https://www.youtube.com/playlist?list=PLMYr5_xSeuXAbhxYHz86hA1eCDugoxXY0).
 

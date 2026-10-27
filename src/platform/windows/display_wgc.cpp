@@ -59,7 +59,7 @@ namespace winrt {
     virtual HRESULT __stdcall GetInterface(REFIID id, void **object) = 0;  // NOSONAR(cpp:S5008): IDirect3DDxgiInterfaceAccess::GetInterface requires a void double pointer in the WinRT ABI.
   };
 }  // namespace winrt
-#if !WINRT_IMPL_HAS_DECLSPEC_UUID
+#if !WINRT_IMPL_HAS_DECLSPEC_UUID || (defined(__MINGW32__) && !USE___UUIDOF)
 static constexpr GUID GUID__IDirect3DDxgiInterfaceAccess = {
   0xA9B3D012,
   0x3DF2,

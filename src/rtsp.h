@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 // local includes
 #include "crypto.h"
@@ -123,6 +124,9 @@ namespace rtsp_stream {
    * @return Count of active sessions.
    */
   int session_count();
+
+  /** @brief Check that a paired certificate owns a running stream. @param cert PEM client certificate. */
+  bool has_session_for_cert(std::string_view cert);
 
   /**
    * @brief Terminates all running streaming sessions.

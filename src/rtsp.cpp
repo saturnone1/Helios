@@ -596,6 +596,17 @@ namespace rtsp_stream {
      * @brief Get the number of active sessions.
      * @return Count of active sessions.
      */
+    /** @brief Check active stream ownership without exposing another client's desktop. @param cert PEM certificate. */
+    bool has_session_for_cert(std::string_view cert) {
+      auto lock = _session_slots.lock();
+      for (const auto &session : *_session_slots) {
+        if (stream::session::client_cert(*session) == cert && stream::session::state(*session) == stream::session::state_e::RUNNING) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     int session_count() {
       std::lock_guard cleanup_lock {cleanup_mutex};
       auto lg = _session_slots.lock();
@@ -756,6 +767,10 @@ namespace rtsp_stream {
     server.clear(false);
 
     return server.session_count();
+  }
+
+  bool has_session_for_cert(std::string_view cert) {
+    return !cert.empty() && server.has_session_for_cert(cert);
   }
 
   void terminate_sessions() {

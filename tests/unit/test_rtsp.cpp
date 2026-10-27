@@ -36,6 +36,12 @@ TEST(RtspHeaderTest, ConstAccessorsPreserveTheSerializedHeader) {
   }
 }
 
+/** @brief Clipboard access requires a live stream owned by the exact paired identity. */
+TEST(RtspSessionTest, IdleCertificatesCannotAccessTheClipboard) {
+  EXPECT_FALSE(rtsp_stream::has_session_for_cert({}));
+  EXPECT_FALSE(rtsp_stream::has_session_for_cert("not-a-running-client"));
+}
+
 namespace rtsp_stream {
   class rtsp_server_t;
 

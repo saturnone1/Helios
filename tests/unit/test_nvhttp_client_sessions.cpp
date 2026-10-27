@@ -83,9 +83,15 @@ namespace {
       stream.handshake(boost::asio::ssl::stream_base::client);
     }
 
-    /** @brief Read an identity response from a reusable client connection. */
-    std::string identity(tls_stream &stream, const std::string &target = "/identity?rikey=00112233445566778899aabbccddeeff&rikeyid=1") {
-      const std::string request = "GET " + target + " HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    /**
+     * @brief Read a response from a reusable client connection.
+     * @param stream Authenticated TLS client.
+     * @param target Endpoint and optional query string.
+     * @param payload Optional JSON body, selecting POST rather than GET.
+     */
+    std::string identity(tls_stream &stream, const std::string &target = "/identity?rikey=00112233445566778899aabbccddeeff&rikeyid=1", const std::string &payload = {}) {
+      const std::string request = payload.empty() ? "GET " + target + " HTTP/1.1\r\nHost: localhost\r\n\r\n" :
+                                                    "POST " + target + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(payload.size()) + "\r\n\r\n" + payload;
       boost::asio::write(stream, boost::asio::buffer(request));
       boost::asio::streambuf buffer;
       boost::asio::read_until(stream, buffer, "\r\n\r\n");
@@ -141,6 +147,18 @@ namespace {
     EXPECT_EQ(identity(b), second.x509 + "second");
     a.lowest_layer().close();
     b.lowest_layer().close();
+  }
+
+  TEST_F(ClientTlsSessionTest, ClipboardRejectsIdleAndRevokedClientsOnReusableTlsConnection) {
+    boost::asio::io_context io;
+    boost::asio::ssl::context context(boost::asio::ssl::context::tls_client);
+    credentials(context, first);
+    tls_stream stream(io, context);
+    connect(stream);
+    EXPECT_EQ(identity(stream, "/clipboard", R"({"protocol":1})"), "{}");
+    ASSERT_TRUE(nvhttp::set_client_enabled(first_uuid, false));
+    EXPECT_EQ(identity(stream, "/clipboard", R"({"protocol":1})"), "Unauthorized");
+    stream.lowest_layer().close();
   }
 
   TEST_F(ClientTlsSessionTest, FailedResumeRestoresDisplayAndBusyResumeDoesNotChangeIt) {
