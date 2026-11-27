@@ -1,3 +1,5 @@
+# Regular dependency update PRs paused on 2026-11-27 at the repository owner's request.
+# Restore a positive open-pull-requests-limit to resume; security alerts remain enabled.
 ---
 # This file is centrally managed in https://github.com/<organization>/.github/
 # Don't make changes to this file in this repo as they will be overwritten with changes made to the same file in
@@ -23,4 +25,4 @@ updates:
         patterns:
           - "third-party/Vulkan-*"
           - "third-party/*/Vulkan-*"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
