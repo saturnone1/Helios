@@ -25,6 +25,9 @@
 
 // local includes
 #include "crypto.h"
+#ifdef SUNSHINE_TESTS
+  #include "clipboard.h"
+#endif
 
 /**
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
@@ -400,6 +403,15 @@ namespace nvhttp {
    * @brief Test-only accessors for paired-client authorization state.
    */
   namespace test_support {
+    /** @brief Isolated stream and desktop callbacks for asynchronous clipboard tests. */
+    struct clipboard_hooks_t {
+      std::function<bool(std::string_view)> owns_stream;  ///< Supply stream ownership without video hardware.
+      std::function<clipboard::http_result_t(std::string_view)> exchange;  ///< Supply a disposable clipboard backend.
+    };
+
+    /** @brief Set clipboard callbacks for tests; empty hooks restore native behavior. @param hooks Test callbacks. */
+    void set_clipboard_hooks(clipboard_hooks_t hooks);
+
     /** @brief Hardware-free callbacks used to exercise real launch and resume handlers. */
     struct launch_hooks_t {
       std::function<int()> running_app;  ///< Report an existing app without launching processes.

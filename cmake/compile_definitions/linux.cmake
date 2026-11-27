@@ -1,5 +1,11 @@
 # linux specific compile definitions
 
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" SUNSHINE_HAVE_SPAWN_CLOSEFROM)
+if(SUNSHINE_HAVE_SPAWN_CLOSEFROM)
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_HAVE_SPAWN_CLOSEFROM=1)
+endif()
+
 if(FREEBSD)
     add_compile_definitions(SUNSHINE_PLATFORM="freebsd")
     # FreeBSD installs packages to /usr/local/lib, which is not in the default linker search path.

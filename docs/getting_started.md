@@ -836,6 +836,11 @@ not logged. Connection and pane activation preserve existing clipboard contents;
 later copies synchronize, and an explicit paste can send previously copied local
 text. Concurrent changes are checked against a clipboard revision to avoid
 applying a stale background write.
+Windows validates and writes within one OS clipboard lock. External Linux
+clipboard tools do not provide an atomic compare-and-write operation; Sunshine
+rechecks the selection immediately before writing, but a change inside the tool's
+final write window cannot be excluded. Clipboard I/O runs on a separate serialized
+worker, so a slow selection owner does not block HTTPS launch or resume requests.
 
 ### Custom Windows build packaging
 

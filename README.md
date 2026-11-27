@@ -1,3 +1,13 @@
+This repository is a modified fork of
+[LizardByte/Sunshine](https://github.com/LizardByte/Sunshine).
+Changes maintained here include offline desktop hosting, configurable sign-in
+screen access, clipboard sharing, and session robustness fixes (updated 2026-11-27).
+The existing GNU GPL version 3 [LICENSE](LICENSE), [NOTICE](NOTICE), upstream
+copyright notices, and dependency licenses are retained. These modifications do
+not replace those licenses or imply endorsement by the upstream project.
+Git history records the individual changes; modified source is included with the
+Windows release bundle.
+
 <div align="center">
   <img
     src="sunshine.svg"

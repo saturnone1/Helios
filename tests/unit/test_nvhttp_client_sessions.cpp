@@ -11,6 +11,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <thread>
 
 // local includes
@@ -48,12 +49,17 @@ namespace {
       server->io_service = std::make_shared<boost::asio::io_context>();
       server->config.address = "127.0.0.1";
       server->config.port = 0;
-      server->start([this](unsigned short value) {
-        port = value;
+      std::promise<unsigned short> ready;
+      auto bound_port = ready.get_future();
+      server->start([&ready](unsigned short value) {
+        ready.set_value(value);
       });
       worker = std::jthread([this] {
         server->io_service->run();
       });
+      // start() posts the callback to the reactor. Synchronize with it instead
+      // of racing a worker-thread write against connect() reading port zero.
+      port = bound_port.get();
     }
 
     /** @brief Stop the isolated server and restore state paths. */
@@ -62,6 +68,7 @@ namespace {
       worker.join();
       server.reset();
       nvhttp::test_support::set_launch_hooks({});
+      nvhttp::test_support::set_clipboard_hooks({});
       rtsp_stream::terminate_sessions();
       nvhttp::test_support::reset_client_state();
       config::nvhttp.file_state = saved_state;
@@ -159,6 +166,53 @@ namespace {
     ASSERT_TRUE(nvhttp::set_client_enabled(first_uuid, false));
     EXPECT_EQ(identity(stream, "/clipboard", R"({"protocol":1})"), "Unauthorized");
     stream.lowest_layer().close();
+  }
+
+  TEST_F(ClientTlsSessionTest, SlowClipboardDoesNotBlockOtherHttpsRequests) {
+    boost::asio::io_context io;
+    boost::asio::ssl::context context(boost::asio::ssl::context::tls_client);
+    credentials(context, first);
+    tls_stream clipboard_stream(io, context), control_stream(io, context);
+    connect(clipboard_stream);
+    connect(control_stream);
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    const bool keyboard = config::input.keyboard;
+    config::input.keyboard = true;
+    nvhttp::test_support::set_clipboard_hooks({[](auto) {
+                                                 return true;
+                                               },
+                                               [&](auto) {
+                                                 entered.set_value();
+                                                 released.wait();
+                                                 return clipboard::http_result_t {200, "{}"};
+                                               }});
+    auto clipboard_request = std::async(std::launch::async, [&] {
+      return identity(clipboard_stream, "/clipboard", R"({"protocol":1})");
+    });
+    bool unblocked = false;
+    auto cleanup = util::fail_guard([&] {
+      if (!unblocked) {
+        release.set_value();
+      }
+      if (clipboard_request.valid()) {
+        clipboard_request.wait();
+      }
+      nvhttp::test_support::set_clipboard_hooks({});
+      config::input.keyboard = keyboard;
+    });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    auto control_request = std::async(std::launch::async, [&] {
+      return identity(control_stream);
+    });
+    const bool responsive = control_request.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    release.set_value();
+    unblocked = true;
+    EXPECT_TRUE(responsive);
+    EXPECT_EQ(clipboard_request.get(), "{}");
+    EXPECT_FALSE(control_request.get().empty());
+    clipboard_stream.lowest_layer().close();
+    control_stream.lowest_layer().close();
   }
 
   TEST_F(ClientTlsSessionTest, FailedResumeRestoresDisplayAndBusyResumeDoesNotChangeIt) {

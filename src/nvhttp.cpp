@@ -12,12 +12,15 @@
 #include <filesystem>
 #include <format>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 
 // lib includes
+#include <boost/asio/post.hpp>
 #include <boost/asio/ssl/context.hpp>
 #include <boost/asio/ssl/context_base.hpp>
+#include <boost/asio/thread_pool.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
@@ -210,6 +213,8 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_TESTS
   test_support::launch_hooks_t launch_test_hooks;  ///< Isolated hardware callbacks for launch regression tests.
+  std::mutex clipboard_hooks_mutex;  ///< Protects isolated clipboard callbacks.
+  test_support::clipboard_hooks_t clipboard_test_hooks;  ///< Test-only session and desktop replacements.
 #endif
 
   /** @brief Restore display state after a launch or resume failed. */
@@ -1742,6 +1747,36 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  /** @brief Resolve active stream ownership, with hardware-free hooks in tests. @param cert Authenticated identity. */
+  bool clipboard_has_session(std::string_view cert) {
+#ifdef SUNSHINE_TESTS
+    std::function<bool(std::string_view)> hook;
+    {
+      std::lock_guard lock {clipboard_hooks_mutex};
+      hook = clipboard_test_hooks.owns_stream;
+    }
+    if (hook) {
+      return hook(cert);
+    }
+#endif
+    return rtsp_stream::has_session_for_cert(cert);
+  }
+
+  /** @brief Run the native clipboard exchange on its dedicated worker. @param state Serialized revisions. @param body Request JSON. */
+  clipboard::http_result_t clipboard_desktop_exchange(clipboard::state_t &state, std::string_view body) {
+#ifdef SUNSHINE_TESTS
+    std::function<clipboard::http_result_t(std::string_view)> hook;
+    {
+      std::lock_guard lock {clipboard_hooks_mutex};
+      hook = clipboard_test_hooks.exchange;
+    }
+    if (hook) {
+      return hook(body);
+    }
+#endif
+    return clipboard::exchange_desktop_json(state, body);
+  }
+
   /**
    * @brief Exchange plain UTF-8 text only with the authenticated owner of an active stream.
    * @param response JSON response with a revision and optional clipboard text.
@@ -1753,7 +1788,7 @@ namespace nvhttp {
       response->write(status, "{}", headers);
     };
     auto peer = https_server_t::peer_certificate(request);
-    if (!peer || !config::input.keyboard || !rtsp_stream::has_session_for_cert(crypto::pem(peer))) {
+    if (!peer || !config::input.keyboard || !clipboard_has_session(crypto::pem(peer))) {
       fail(SimpleWeb::StatusCode::client_error_forbidden);
       return;
     }
@@ -1761,11 +1796,43 @@ namespace nvhttp {
       fail(SimpleWeb::StatusCode::client_error_payload_too_large);
       return;
     }
+    // The clipboard is serialized on its own worker. A slow selection owner
+    // must not block /resume, /cancel or authentication on the HTTPS reactor.
     static std::mutex mutex;
+    static std::set<std::string> pending;
     static clipboard::state_t state {uuid_util::uuid_t::generate().string()};
-    std::lock_guard lock {mutex};
-    const auto result = clipboard::exchange_json(state, request->content.string(), clipboard::read_text, clipboard::write_text);
-    response->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body, headers);
+    static boost::asio::thread_pool worker {1};
+    const auto certificate = crypto::pem(peer);
+    {
+      std::lock_guard lock {mutex};
+      if (!pending.insert(certificate).second) {
+        fail(SimpleWeb::StatusCode::server_error_service_unavailable);
+        return;
+      }
+    }
+    try {
+      boost::asio::post(worker, [response, certificate, body = request->content.string(), headers] {
+        auto cleanup = util::fail_guard([&] {
+          std::lock_guard lock {mutex};
+          pending.erase(certificate);
+        });
+        // Pairing or stream ownership may have changed while this job waited.
+        if (!config::input.keyboard || !is_client_authorized(certificate) || !clipboard_has_session(certificate)) {
+          response->write(SimpleWeb::StatusCode::client_error_forbidden, "{}", headers);
+          return;
+        }
+        try {
+          const auto result = clipboard_desktop_exchange(state, body);
+          response->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body, headers);
+        } catch (const std::exception &) {
+          response->write(SimpleWeb::StatusCode::server_error_service_unavailable, "{}", headers);
+        }
+      });
+    } catch (...) {
+      std::lock_guard lock {mutex};
+      pending.erase(certificate);
+      throw;
+    }
   }
 
   void setup(const std::string &pkey, const std::string &cert) {
@@ -2014,6 +2081,11 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_TESTS
   namespace test_support {
+    void set_clipboard_hooks(clipboard_hooks_t hooks) {
+      std::lock_guard lock {clipboard_hooks_mutex};
+      clipboard_test_hooks = std::move(hooks);
+    }
+
     void set_launch_hooks(launch_hooks_t hooks) {
       launch_test_hooks = std::move(hooks);
     }

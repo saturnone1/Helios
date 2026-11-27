@@ -28,6 +28,12 @@
   #include <sys/wait.h>
   #include <unistd.h>
 extern char **environ;
+  #if !SUNSHINE_HAVE_SPAWN_CLOSEFROM
+  // local includes
+    #include "boost_process_compat.h"
+
+    #include <boost/process/v1/posix.hpp>
+  #endif
 #endif
 
 namespace clipboard {
@@ -78,8 +84,8 @@ namespace clipboard {
     };
   }  // namespace
 
-  desktop_text_t read_text() {
-    clipboard_guard_t guard;
+  /** @brief Read while the caller holds the Windows clipboard lock. @param guard Desktop lock. */
+  desktop_text_t read_locked(clipboard_guard_t &guard) {
     if (!guard.opened) {
       return {};
     }
@@ -116,7 +122,8 @@ namespace clipboard {
     return {};
   }
 
-  bool write_text(std::string_view text) {
+  /** @brief Write under the same lock used for revision validation. @param guard Desktop lock. @param text Validated text. */
+  bool write_locked(clipboard_guard_t &guard, std::string_view text) {
     if (!valid_text(text)) {
       return false;
     }
@@ -138,12 +145,31 @@ namespace clipboard {
     }
     wide[count] = L'\0';
     GlobalUnlock(memory);
-    clipboard_guard_t guard;
     if (!guard.opened || !EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, memory)) {
       GlobalFree(memory);
       return false;
     }
     return true;  // Windows owns memory after SetClipboardData succeeds.
+  }
+
+  desktop_text_t read_text() {
+    clipboard_guard_t guard;
+    return read_locked(guard);
+  }
+
+  bool write_text(std::string_view text) {
+    clipboard_guard_t guard;
+    return write_locked(guard, text);
+  }
+
+  http_result_t exchange_desktop_json(state_t &state, std::string_view body) {
+    clipboard_guard_t guard;
+    return exchange_json(state, body, [&] {
+      return read_locked(guard);
+    },
+                         [&](std::string_view text) {
+                           return write_locked(guard, text);
+                         });
   }
 #elif defined(__linux__)
   namespace {
@@ -170,6 +196,9 @@ namespace clipboard {
         close(in[1]);
         return {};
       }
+      pid_t pid = -1;
+      int error = 0;
+  #if SUNSHINE_HAVE_SPAWN_CLOSEFROM
       posix_spawn_file_actions_t actions;
       posix_spawn_file_actions_init(&actions);
       posix_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO);
@@ -179,6 +208,16 @@ namespace clipboard {
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
       }
       posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+      // Clipboard owners daemonize and outlive this request. Do not let them
+      // keep ASIO listeners or other server resources alive after a restart.
+      if (posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        close(in[0]);
+        close(in[1]);
+        close(out[0]);
+        close(out[1]);
+        return {};
+      }
       posix_spawnattr_t attributes;
       posix_spawnattr_init(&attributes);
       posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
@@ -188,10 +227,30 @@ namespace clipboard {
         argv.push_back(arg.data());
       }
       argv.push_back(nullptr);
-      pid_t pid = -1;
-      const auto error = posix_spawn(&pid, argv[0], &actions, &attributes, argv.data(), environ);
+      error = posix_spawn(&pid, argv[0], &actions, &attributes, argv.data(), environ);
       posix_spawn_file_actions_destroy(&actions);
       posix_spawnattr_destroy(&attributes);
+  #else
+      // The capability is absent on some C libraries. Boost's POSIX handle
+      // limiter closes descriptors in the child, without racing server threads
+      // opening new sockets or changing their inheritance flags in the parent.
+      namespace bp = boost::process::v1;
+      const int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+      if (null < 0) {
+        error = errno;
+      } else {
+        std::error_code spawn_error;
+        bp::group group;
+        bp::child child(arguments.front(), bp::args(std::vector<std::string>(arguments.begin() + 1, arguments.end())), bp::posix::fd.bind(STDIN_FILENO, in[0]), bp::posix::fd.bind(STDOUT_FILENO, capture ? out[1] : null), bp::posix::fd.bind(STDERR_FILENO, null), bp::limit_handles, group, spawn_error);
+        error = spawn_error.value();
+        if (!error) {
+          pid = child.id();
+          child.detach();
+          group.detach();
+        }
+        close(null);
+      }
+  #endif
       close(in[0]);
       close(out[1]);
       if (error) {
@@ -334,6 +393,13 @@ namespace clipboard {
 
   bool write_text(std::string_view) {
     return false;
+  }
+#endif
+#ifndef _WIN32
+  http_result_t exchange_desktop_json(state_t &state, std::string_view body) {
+    // External Wayland/X11 utilities do not offer a cross-process compare/write
+    // transaction. state_t rechecks immediately before invoking the writer.
+    return exchange_json(state, body, read_text, write_text);
   }
 #endif
 }  // namespace clipboard

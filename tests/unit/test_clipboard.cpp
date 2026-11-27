@@ -9,10 +9,15 @@
 #ifdef __linux__
   // standard includes
   #include <cstdlib>
+  #include <fcntl.h>
 #endif
 
 // lib includes
 #include <nlohmann/json.hpp>
+#ifdef __linux__
+  #include <boost/asio/io_context.hpp>
+  #include <boost/asio/ip/tcp.hpp>
+#endif
 
 // local includes
 #include "src/clipboard.h"
@@ -83,6 +88,27 @@ namespace {
     EXPECT_NE(non_text.version, initial);
     EXPECT_EQ(writes, 0);
     EXPECT_EQ(exchange(non_text.version, "new text").status, 200);
+  }
+
+  TEST_F(ClipboardExchangeTest, CopyBetweenInitialReadAndWriteIsPreserved) {
+    const auto base = exchange().version;
+    int reads = 0;
+    const auto answer = state.exchange(base, "client proposal", [&] {
+      auto snapshot = desktop;
+      if (++reads == 1) {
+        desktop.text = "newer desktop copy";
+      }
+      return snapshot;
+    },
+                                       [&](std::string_view value) {
+                                         ++writes;
+                                         desktop.text = std::string(value);
+                                         return true;
+                                       });
+    EXPECT_EQ(answer.status, 409);
+    EXPECT_EQ(answer.text, "newer desktop copy");
+    EXPECT_EQ(desktop.text, "newer desktop copy");
+    EXPECT_EQ(writes, 0);
   }
 
   TEST_F(ClipboardExchangeTest, EmptyTextAndMaximumSizeAreValidCopies) {
@@ -194,6 +220,22 @@ namespace {
     const std::string maximum(clipboard::MAX_TEXT_BYTES, 'x');
     ASSERT_TRUE(clipboard::write_text(maximum));
     EXPECT_EQ(clipboard::read_text().text, maximum);
+  }
+
+  TEST_F(ClipboardPlatformTest, ClipboardOwnerCannotKeepServerListenerAlive) {
+    using boost::asio::ip::tcp;
+    boost::asio::io_context context;
+    tcp::acceptor listener(context, tcp::endpoint(tcp::v4(), 0));
+    const auto endpoint = listener.local_endpoint();
+    const int descriptor = listener.native_handle();
+    ASSERT_NE(fcntl(descriptor, F_SETFD, fcntl(descriptor, F_GETFD) & ~FD_CLOEXEC), -1);
+    ASSERT_TRUE(clipboard::write_text("disposable clipboard owner"));
+    listener.close();
+    tcp::acceptor replacement(context);
+    replacement.open(tcp::v4());
+    boost::system::error_code error;
+    replacement.bind(endpoint, error);
+    EXPECT_FALSE(error) << "Clipboard helper retained the server socket: " << error.message();
   }
 
   TEST_F(ClipboardPlatformTest, AsciiImagePayloadIsNotMistakenForPlainText) {

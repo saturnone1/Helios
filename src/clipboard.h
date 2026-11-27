@@ -111,6 +111,17 @@ namespace clipboard {
           return {409, version(), text_};
         }
         if (proposed != text_) {
+          // Recheck at the write boundary, not only at the initial poll. The
+          // Windows desktop transaction also holds the OS clipboard lock here.
+          auto latest = read();
+          if (!latest.accessible || (latest.text && !valid_text(*latest.text))) {
+            return {503, version(), {}};
+          }
+          if (latest.text != text_) {
+            text_ = std::move(latest.text);
+            ++revision_;
+            return {409, version(), text_};
+          }
           if (!write(*proposed)) {
             return {503, version(), {}};
           }
@@ -147,4 +158,7 @@ namespace clipboard {
    * @return Bounded JSON response and HTTP status.
    */
   http_result_t exchange_json(state_t &state, std::string_view body, const std::function<desktop_text_t()> &read, const std::function<bool(std::string_view)> &write);
+
+  /** @brief Exchange with the native desktop, holding its OS lock where available. @param state Serialized revision state. @param body Request JSON. */
+  http_result_t exchange_desktop_json(state_t &state, std::string_view body);
 }  // namespace clipboard
