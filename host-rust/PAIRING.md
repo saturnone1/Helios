@@ -2,10 +2,10 @@
 
 ## Local operator on Windows
 
-Open the packaged operator with Windows PowerShell. Supply a new or previously initialized private Rust profile and an unused port group.
+Open the packaged .NET Framework WPF operator. Supply a new or previously initialized private Rust profile and an unused port group.
 
 ```powershell
-powershell.exe -NoProfile -STA -File .\Sunshine-Operator.ps1 -Profile "D:\Private Test\Host" -BasePort 54872
+.\Sunshine-Operator.exe "D:\Private Test\Host" 54872
 ```
 
 The WPF window starts its own Rust host, directs FFmpeg to the packaged executable, and exchanges commands and results on private child pipes. Closing the window drains this host. To configure a streamable application, supply `-Program` and optionally `-ProgramArgs` from PowerShell. The console entry point remains `sunshine-host.exe PROFILE BASE_PORT [PROGRAM ARG ...]`. Type `help` to list commands.

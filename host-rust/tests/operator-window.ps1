@@ -93,6 +93,26 @@ $probe.Add_Tick({
             }
             10 {
                 if ($c.GrantResult.Text -notlike 'transfer-grant false*expired session*') { return }
+                $script:hostnamePath = Join-Path $Workspace 'profile/hostname'
+                [IO.File]::WriteAllText($script:hostnamePath, 'Invalid<>')
+                Click-Control Restart
+            }
+            11 {
+                if ($c.Health.Text -notlike 'Host stopped*') { return }
+                [IO.File]::WriteAllText($script:hostnamePath, 'Recovered')
+                $script:conflict = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+                $script:conflict.Start()
+                Click-Control Restart
+            }
+            12 {
+                if ($c.Health.Text -notlike 'Host stopped*') { return }
+                $script:conflict.Stop()
+                Click-Control Restart
+            }
+            13 {
+                if ($c.Health.Text -notlike 'Recovered *') { return }
+                $xml = [xml](New-Object Net.WebClient).DownloadString("http://127.0.0.1:$Port/serverinfo")
+                if ($xml.root.hostname -ne 'Recovered') { throw 'Retry failed independent health probe' }
                 [IO.File]::WriteAllText((Join-Path $Workspace 'window.log'), $c.Log.Text)
                 $window.Close()
             }
@@ -106,7 +126,17 @@ $probe.Add_Tick({
 $probe.Start()
 try {
     $fixture = Join-Path $PSScriptRoot 'window_media.py'
-    . (Join-Path $Payload 'Sunshine-Operator.ps1') -Profile (Join-Path $Workspace 'profile') -BasePort $Port -Program $env:SUNSHINE_FIXTURE_PYTHON -ProgramArgs @($fixture,'--target',$Workspace)
+    [void][Reflection.Assembly]::LoadFrom((Join-Path $Payload 'Sunshine-Operator.exe'))
+    $operator = [SunshineOperator]::new([string[]]@((Join-Path $Workspace 'profile'), $Port, $env:SUNSHINE_FIXTURE_PYTHON, $fixture, '--target', $Workspace))
+    $window = $operator.Open()
+    $c = @{}
+    foreach ($element in ([xml](Get-Content -Raw (Join-Path $Payload 'Operator.xaml'))).SelectNodes('//*[@Name]')) {
+        $name = $element.GetAttribute('Name')
+        $c[$name] = $window.FindName($name)
+    }
+    $frame = New-Object Windows.Threading.DispatcherFrame
+    $window.Add_Closed({ $frame.Continue = $false })
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
 }
-finally { $probe.Stop() }
-if ($script:step -ne 11) { throw "Operator verification ended at step $script:step" }
+finally { $probe.Stop(); if ($script:conflict) { $script:conflict.Stop() } }
+if ($script:step -ne 14) { throw "Operator verification ended at step $script:step" }

@@ -64,6 +64,7 @@
         pendingPairings: [],
         pin: '',
         refreshTimer: null,
+        refreshing: false,
         selectedPairingId: '',
         status: null,
       };
@@ -86,8 +87,10 @@
        * Refresh the authenticated list of pairing requests awaiting approval.
        */
       async loadPendingPairings() {
+        if (this.refreshing) return;
+        this.refreshing = true;
         try {
-          const response = await apiFetch('./api/pin', {method: 'GET'});
+          const response = await apiFetch('./api/pin', {method: 'GET', signal: AbortSignal.timeout(4000)});
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
           }
@@ -101,6 +104,8 @@
         } catch (error) {
           console.error('Failed to load pending pairing requests', error);
           this.status = {type: 'danger', message: this.i18n.t('pin.load_failure')};
+        } finally {
+          this.refreshing = false;
         }
       },
 

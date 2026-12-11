@@ -144,6 +144,7 @@
 <script>
   import { computed, toRaw } from 'vue'
   import Navbar from './Navbar.vue'
+  import { verifyRestart } from './restart'
   import { apiFetch } from './fetch_utils'
   import configTabs from './configs/config_tabs.json'
   import General from './configs/tabs/General.vue'
@@ -376,6 +377,7 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
+          signal: AbortSignal.timeout(4000),
         }).then(async (response) => {
           this.saved = response.ok && (await response.json()).status === true;
           if (!this.saved) this.restartError = 'config.save_failure';
@@ -385,34 +387,14 @@
           return false;
         });
       },
-      /** Save edits, request restart and verify the authenticated endpoint after a disconnect. */
+      /** Save edits and confirm the host process generation changed. */
       async apply() {
+        if (this.restarting) return;
         this.restarting = true;
         try {
           if (!await this.save()) return;
-          let interrupted = false;
-          try {
-            const restart = await apiFetch('./api/restart', {method: 'POST', signal: AbortSignal.timeout(4000)});
-            if (!restart.ok) throw new Error('rejected');
-          } catch (error) {
-            if (!(error instanceof TypeError) && error.name !== 'TimeoutError') throw error;
-            interrupted = error instanceof TypeError;
-          }
-          for (let attempt = 0; attempt < 20; attempt++) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            try {
-              const health = await apiFetch('./api/config', {cache: 'no-store', signal: AbortSignal.timeout(1000)});
-              if (health.ok && (await health.json()).status === true && interrupted) {
-                this.restarted = true;
-                return;
-              }
-            } catch (error) {
-              if (error instanceof TypeError) interrupted = true;
-            }
-          }
-          throw new Error('unconfirmed');
-        } catch {
-          this.restartError = 'config.restart_failure';
+          this.restartError = await verifyRestart();
+          this.restarted = this.restartError === null;
         } finally {
           this.restarting = false;
         }

@@ -398,12 +398,14 @@
       <div class="card-body">
         <h2 id="restart">{{ $t('troubleshooting.restart_sunshine') }}</h2>
         <p>{{ $t('troubleshooting.restart_sunshine_desc') }}</p>
+        <div v-if="restartError" class="alert alert-danger" role="alert">{{ $t(restartError) }}</div>
+        <div v-if="restarting" class="alert alert-info" role="status">{{ $t('config.restart_wait') }}</div>
         <div class="alert alert-success" v-if="restartPressed === true">
           <check-circle :size="18" class="icon"></check-circle>
           {{ $t('troubleshooting.restart_sunshine_success') }}
         </div>
         <div>
-          <button class="btn btn-warning" :disabled="restartPressed" @click="restart">
+          <button class="btn btn-warning" :disabled="restarting" @click="restart">
             <refresh-cw :size="18" class="icon"></refresh-cw>
             {{ $t('troubleshooting.restart_sunshine') }}
           </button>
@@ -507,6 +509,7 @@
 
 <script>
     import Navbar from './Navbar.vue'
+    import { verifyRestart } from './restart'
     import { apiFetch } from './fetch_utils'
     import {
       AlertCircle,
@@ -582,6 +585,8 @@
           permissionError: '',
           permissionHelp: '',
           restartPressed: false,
+          restarting: false,
+          restartError: null,
           showApplyMessage: false,
           platform: "",
           gamepadDriver: '',
@@ -947,17 +952,18 @@
             console.error('Failed to copy logs:', err);
           });
         },
-        restart() {
-          this.restartPressed = true;
-          setTimeout(() => {
-            this.restartPressed = false;
-          }, 5000);
-          apiFetch("./api/restart", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            }
-          });
+        /** Restart once and display the verified result. */
+        async restart() {
+          if (this.restarting) return;
+          this.restarting = true;
+          this.restartPressed = false;
+          this.restartError = null;
+          try {
+            this.restartError = await verifyRestart();
+            this.restartPressed = this.restartError === null;
+          } finally {
+            this.restarting = false;
+          }
         },
         resetPortalToken() {
           this.portalResetPressed = true;
@@ -971,12 +977,7 @@
             .then((r) => {
               this.portalResetStatus = r.status;
               if (r.status) {
-                apiFetch("./api/restart", {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json"
-                  }
-                });
+                this.restart();
               }
               setTimeout(() => {
                 this.portalResetPressed = false;

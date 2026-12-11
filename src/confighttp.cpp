@@ -2004,6 +2004,18 @@ namespace confighttp {
   }
 
   /**
+   * @brief Return this process's generation for authenticated restart verification.
+   * @param response The HTTPS response.
+   * @param request The incoming HTTPS request.
+   */
+  void getProcessGeneration(const resp_https_t &response, const req_https_t &request) {
+    if (authenticate(response, request)) {
+      static const auto generation = uuid_util::uuid_t::generate().string();
+      send_response(response, nlohmann::json {{"generation", generation}});
+    }
+  }
+
+  /**
    * @brief Authenticate a Web UI request and restart the Sunshine process.
    *
    * @param response HTTP response used for authentication or CSRF failures.
@@ -2521,6 +2533,7 @@ namespace confighttp {
     server.resource["^/api/logs$"]["GET"] = getLogs;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/reset-portal-token$"]["POST"] = resetPortalToken;
+    server.resource["^/api/process-generation$"]["GET"] = getProcessGeneration;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/permissions$"]["GET"] = getPermissions;
     server.resource["^/api/permissions/request$"]["POST"] = requestPermission;

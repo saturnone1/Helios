@@ -88,6 +88,7 @@ pub fn open(dir: &Path) -> io::Result<(File, String, String)> {
     }
     let name = fs::read_to_string(dir.join("hostname"))?;
     validate_name(&name)?;
+    recover_name(dir, &name)?;
     Ok((lock, id, name))
 }
 
@@ -104,19 +105,46 @@ fn validate_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Save the previous hostname before applying an operator edit or rollback.
+/// Finish rotating a committed generation, or discard an uncommitted edit.
+fn recover_name(dir: &Path, current: &str) -> io::Result<()> {
+    let journal = dir.join("hostname.pending");
+    let entry = match fs::read_to_string(&journal) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let (before, after) = entry
+        .split_once('\n')
+        .ok_or_else(|| io::Error::other("invalid hostname journal"))?;
+    validate_name(before)?;
+    validate_name(after)?;
+    if current == after {
+        replace(&dir.join("hostname.previous"), before)?;
+    } else if current != before {
+        return Err(io::Error::other("hostname differs from pending edit"));
+    }
+    fs::remove_file(journal)
+}
+
+/// Save or restore the hostname while holding the profile writer lock.
 pub fn save_name(dir: &Path, value: Option<&str>) -> io::Result<()> {
     let name = dir.join("hostname");
-    let backup = dir.join("hostname.previous");
-    let requested = match value {
-        Some(v) => v.to_string(),
-        None => fs::read_to_string(&backup)?,
+    let before = fs::read_to_string(&name)?;
+    validate_name(&before)?;
+    recover_name(dir, &before)?;
+    let Some(after) = value else {
+        let previous = fs::read_to_string(dir.join("hostname.previous"))?;
+        validate_name(&previous)?;
+        return replace(&name, &previous);
     };
-    validate_name(&requested)?;
-    if value.is_some() {
-        replace(&backup, &fs::read_to_string(&name)?)?;
+    validate_name(after)?;
+    if before == after {
+        return Ok(());
     }
-    replace(&name, &requested)
+    replace(&dir.join("hostname.pending"), &format!("{before}\n{after}"))?;
+    replace(&name, after)?;
+    // The hostname rename commits the edit. Recovery retries deferred cleanup.
+    let _ = recover_name(dir, after);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -145,6 +173,20 @@ mod tests {
         assert!(save_name(&dir, None).is_err());
         assert!(save_name(&dir, Some("<bad>")).is_err());
         save_name(&dir, Some("Fixture")).unwrap();
+        assert_eq!(open(&dir).unwrap().2, "Fixture");
+        save_name(&dir, Some("Fixture")).unwrap();
+        fs::write(dir.join("hostname.pending"), "Fixture\nInterrupted").unwrap();
+        assert_eq!(open(&dir).unwrap().2, "Fixture");
+        assert_eq!(
+            fs::read_to_string(dir.join("hostname.previous")).unwrap(),
+            "Sunshine Rust Sandbox"
+        );
+        fs::write(
+            dir.join("hostname.pending"),
+            "Sunshine Rust Sandbox\nFixture",
+        )
+        .unwrap();
+        fs::write(dir.join("hostname.previous"), "Older").unwrap();
         assert_eq!(open(&dir).unwrap().2, "Fixture");
         save_name(&dir, None).unwrap();
         assert_eq!(open(&dir).unwrap().2, "Sunshine Rust Sandbox");

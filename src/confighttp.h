@@ -105,6 +105,8 @@ namespace confighttp {
   void getAsset(const resp_https_t &response, const req_https_t &request);
   void browseDirectory(const resp_https_t &response, const req_https_t &request);
   void getLocale(const resp_https_t &response, const req_https_t &request);
+  /** @brief Return the authenticated process generation used to verify host restarts. */
+  void getProcessGeneration(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
 
   /**

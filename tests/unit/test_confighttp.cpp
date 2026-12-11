@@ -340,6 +340,7 @@ protected:
     server->resource["^/permissions-test$"]["GET"] = confighttp::getPermissions;
     server->resource["^/permissions-test$"]["POST"] = confighttp::requestPermission;
     server->resource["^/pairing-test$"]["DELETE"] = confighttp::cancelPairing;
+    server->resource["^/api/process-generation$"]["GET"] = confighttp::getProcessGeneration;
     server->resource["^/pairing-test$"]["GET"] = confighttp::getPendingPairings;
     server->resource["^/pairing-test$"]["POST"] = confighttp::savePin;
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
@@ -519,6 +520,7 @@ INSTANTIATE_TEST_SUITE_P(
     endpoint_request_t {"Page", "GET", "/page-test", ""},
     endpoint_request_t {"CsrfToken", "GET", "/csrf-token-test", ""},
     endpoint_request_t {"BrowseDirectory", "GET", "/browse-test", ""},
+    endpoint_request_t {"Generation", "GET", "/api/process-generation", ""},
     endpoint_request_t {"PairingList", "GET", "/pairing-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"VirtualInputStatus", "GET", "/virtual-input-status-test", ""},
@@ -527,6 +529,17 @@ INSTANTIATE_TEST_SUITE_P(
   ),
   endpoint_request_name
 );
+
+TEST_F(ConfigHttpTest, AuthenticatedGenerationIsStableAcrossRequests) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto first = client->request("GET", "/api/process-generation", "", headers);
+  ASSERT_EQ(first->status_code, "200 OK");
+  const auto generation = nlohmann::json::parse(first->content.string()).at("generation").get<std::string>();
+  EXPECT_EQ(generation.size(), 36);
+  const auto second = client->request("GET", "/api/process-generation", "", headers);
+  EXPECT_EQ(nlohmann::json::parse(second->content.string()).at("generation"), generation);
+}
 
 TEST_P(CsrfProtectedConfigHttpEndpointTest, RejectsCrossOriginRequestWithoutToken) {
   const auto &request = GetParam();
