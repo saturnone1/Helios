@@ -1,0 +1,31 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Sunshine host operator" Width="740" Height="640" MinWidth="480" MinHeight="440" FontFamily="Segoe UI" FontSize="14">
+  <DockPanel Margin="16">
+    <TextBlock Name="Health" DockPanel.Dock="Top" FontWeight="SemiBold" FontSize="18" Margin="0,0,0,12">Starting host</TextBlock>
+    <TabControl>
+      <TabItem Header="Pair devices"><StackPanel Margin="12">
+        <Label Target="{Binding ElementName=Requests}">Pending requests</Label>
+        <ListBox Name="Requests" Height="180" ScrollViewer.HorizontalScrollBarVisibility="Disabled"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="4"/></DataTemplate></ListBox.ItemTemplate></ListBox>
+        <Label Target="{Binding ElementName=Pin}">Four-digit PIN shown on selected device</Label><PasswordBox Name="Pin" MaxLength="4"/>
+        <WrapPanel Margin="0,12"><Button Name="Verify" Padding="12,6">Verify PIN</Button><Button Name="Decline" Padding="12,6" Margin="8,0">Decline selected request</Button></WrapPanel>
+        <TextBlock Name="PairResult" TextWrapping="Wrap"/>
+      </StackPanel></TabItem>
+      <TabItem Header="File grants"><StackPanel Margin="12">
+        <Button Name="Refresh" HorizontalAlignment="Left" Padding="12,6">List sessions</Button>
+        <ListBox Name="Sessions" Height="170" Margin="0,8" ScrollViewer.HorizontalScrollBarVisibility="Disabled"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ListBox.ItemTemplate></ListBox>
+        <Label>File access until session ends</Label><ComboBox Name="Scope"><ComboBoxItem Tag="grant-source">Host to client · read file</ComboBoxItem><ComboBoxItem Tag="grant-destination">Client to host · write to folder</ComboBoxItem><ComboBoxItem Tag="grant-move-source">Host to client · move after verified receipt</ComboBoxItem></ComboBox>
+        <Label>Absolute file or folder path</Label><TextBox Name="GrantPath"/>
+        <Button Name="Grant" Margin="0,10" HorizontalAlignment="Left" Padding="12,6">Grant selected access</Button><TextBlock Name="GrantResult" TextWrapping="Wrap"/>
+      </StackPanel></TabItem>
+      <TabItem Header="Settings"><StackPanel Margin="12">
+        <Label>Discovery hostname</Label><TextBox Name="Hostname" MaxLength="63"/>
+        <WrapPanel Margin="0,8"><Button Name="Save" Padding="10,5">Save hostname</Button><Button Name="Undo" Margin="8,0" Padding="10,5">Restore previous hostname</Button></WrapPanel>
+        <Label>Copied legacy profile folder</Label><TextBox Name="LegacyPath"/>
+        <Button Name="Preview" HorizontalAlignment="Left" Padding="10,5" Margin="0,8">Preview import</Button>
+        <TextBox Name="Summary" Height="100" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+        <TextBlock Margin="0,10,0,4">Restart disconnects all active sessions.</TextBlock>
+        <Button Name="Restart" HorizontalAlignment="Left" Padding="10,5">Restart host</Button><TextBlock Name="SettingsResult" TextWrapping="Wrap" Margin="0,8"/>
+      </StackPanel></TabItem>
+      <TabItem Header="Diagnostics"><DockPanel><Button Name="Inspect" DockPanel.Dock="Top" HorizontalAlignment="Left" Padding="10,5" Margin="12,8">Check media setup and sessions</Button><TextBox Name="Log" Margin="12" TextWrapping="Wrap" IsReadOnly="True" VerticalScrollBarVisibility="Auto"/></DockPanel></TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

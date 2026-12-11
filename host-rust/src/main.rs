@@ -16,7 +16,7 @@ use pairing::Pairing;
 use std::{
     collections::BTreeMap,
     env,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{Arc, Mutex, mpsc},
@@ -36,31 +36,36 @@ enum Decision {
 #[derive(Default)]
 struct State {
     next: u64,
-    pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>)>,
+    pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>, String)>,
     stopping: bool,
+    restart: bool,
     launches: launch::Launches,
 }
 impl State {
     /// Reserve a unique pending request until its deadline.
-    fn register(&mut self, deadline: Instant) -> Option<(u64, mpsc::Receiver<Decision>)> {
+    fn register(
+        &mut self,
+        deadline: Instant,
+        identity: String,
+    ) -> Option<(u64, mpsc::Receiver<Decision>)> {
         if self.stopping || self.pending.len() >= 8 {
             return None;
         }
         self.next = self.next.checked_add(1)?;
         let (tx, rx) = mpsc::channel();
-        self.pending.insert(self.next, (deadline, tx));
+        self.pending.insert(self.next, (deadline, tx, identity));
         Some((self.next, rx))
     }
     /// Consume a single unexpired request.
     fn decide(&mut self, id: u64, decision: Decision) -> bool {
         self.pending
             .remove(&id)
-            .is_some_and(|(end, tx)| Instant::now() < end && tx.send(decision).is_ok())
+            .is_some_and(|(end, tx, _)| Instant::now() < end && tx.send(decision).is_ok())
     }
     /// Wake every waiting HTTP worker before joining it.
     fn stop(&mut self) {
         self.stopping = true;
-        for (_, (_, tx)) in std::mem::take(&mut self.pending) {
+        for (_, (_, tx, _)) in std::mem::take(&mut self.pending) {
             let _ = tx.send(Decision::Shutdown);
         }
     }
@@ -276,6 +281,9 @@ fn serve(
                         value("rikeyid").parse::<i64>().unwrap_or_default() as u32,
                         (local, socket.peer_addr()?.ip()),
                     )
+                    .inspect_err(|error| {
+                        println!("launch failed device={} error={error}", hex::encode(owner))
+                    })
                     .is_ok();
             println!("launch {}", if started { 200 } else { 503 });
             if started {
@@ -310,15 +318,22 @@ fn serve(
         }
         "/pair" if query.split('&').any(|arg| arg == "phrase=getservercert") => {
             let end = Instant::now() + Duration::from_secs(30);
-            let Some((key, rx)) = state.lock().unwrap().register(end) else {
+            let identity = format!(
+                "device={:?} peer={} certificate={}",
+                value("uniqueid"),
+                socket.peer_addr()?,
+                pairing::fingerprint(value("clientcert")).unwrap_or_else(|| "invalid".into())
+            );
+            let Some((key, rx)) = state.lock().unwrap().register(end, identity.clone()) else {
                 return xml(&mut s, 503, "<paired>0</paired>");
             };
-            println!("pending {key}");
+            println!("pending {key} {identity} expires_in=30s");
             let result = rx.recv_timeout(end.saturating_duration_since(Instant::now()));
             state.lock().unwrap().pending.remove(&key);
             let code = match result {
                 Ok(Decision::Pin(pin)) => {
                     let response = pairing.lock().unwrap().begin(
+                        key,
                         value("uniqueid"),
                         value("clientcert"),
                         value("salt"),
@@ -326,7 +341,10 @@ fn serve(
                     );
                     return match response {
                         Ok(body) => xml(&mut s, 200, &body),
-                        Err(_) => xml(&mut s, 403, "<paired>0</paired>"),
+                        Err(_) => {
+                            println!("pair {key} {identity} rejected invalid registration");
+                            xml(&mut s, 403, "<paired>0</paired>")
+                        }
                     };
                 }
                 Ok(Decision::Approve) => 501,
@@ -334,6 +352,13 @@ fn serve(
                 Ok(Decision::Shutdown) => 503,
                 Err(_) => 408,
             };
+            let outcome = match code {
+                408 => "expired",
+                403 => "declined",
+                501 => "PIN required; enrollment declined",
+                _ => "host stopped",
+            };
+            println!("pair {key} {identity} {outcome} status={code}");
             xml(&mut s, code, "<paired>0</paired>")
         }
         "/pair" => {
@@ -361,6 +386,13 @@ fn serve(
 fn main() -> io::Result<()> {
     #[cfg(windows)]
     lifetime::own_process_tree()?;
+    let mut next = 0;
+    while run(&mut next)? {}
+    Ok(())
+}
+
+/// Serve one host generation and drain every listener before reloading a saved profile.
+fn run(next: &mut u64) -> io::Result<bool> {
     let args: Vec<_> = env::args().collect();
     if args.len() < 3 {
         return Err(io::Error::other(
@@ -398,11 +430,68 @@ fn main() -> io::Result<()> {
     for l in [&http, &rtsp, &tls] {
         l.set_nonblocking(true)?
     }
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(Mutex::new(State {
+        next: *next,
+        ..State::default()
+    }));
     state.lock().unwrap().launches.command = args[3..].to_vec();
     let control = state.clone();
     thread::spawn(move || {
-        for line in BufReader::new(io::stdin()).lines().map_while(Result::ok) {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if line == "restart" {
+                control.lock().unwrap().restart = true;
+                println!("restart requested; closing sessions");
+                break;
+            }
+            if line == "help" {
+                println!(
+                    "diagnostics | pending | pin REQUEST FOUR_DIGITS | cancel REQUEST | sessions | grant-source SESSION FILE | grant-move-source SESSION FILE | grant-destination SESSION DIRECTORY | hostname NAME | rollback-hostname | restart | quit"
+                );
+                continue;
+            }
+            if line == "pending" {
+                let st = control.lock().unwrap();
+                println!("requests {}", st.pending.len());
+                for (id, (end, _, device)) in &st.pending {
+                    println!(
+                        "request {id} {device} expires_in={}s",
+                        end.saturating_duration_since(Instant::now()).as_secs()
+                    );
+                }
+                continue;
+            }
+            if line == "diagnostics" {
+                let configured = env::var_os("SUNSHINE_FFMPEG");
+                let encoder =
+                    env::var("SUNSHINE_VIDEO_ENCODER").unwrap_or_else(|_| "automatic".into());
+                println!(
+                    "diagnostics http={bind}:{port} tls={} rtsp={} ffmpeg={configured:?} file_present={} configured_encoder={encoder:?} target={:?}",
+                    port - 5,
+                    port + 21,
+                    configured.as_ref().is_some_and(|p| Path::new(p).is_file()),
+                    args.get(3)
+                );
+                #[cfg(windows)]
+                println!(
+                    "diagnostics audio=process-loopback helper_present={} endpoint_override={}",
+                    env::current_exe()
+                        .is_ok_and(|p| p.with_file_name("process-audio.exe").is_file()),
+                    env::var_os("SUNSHINE_AUDIO_ENDPOINT").is_some()
+                );
+                control.lock().unwrap().launches.describe();
+                continue;
+            }
+            if line == "sessions" {
+                control.lock().unwrap().launches.describe();
+                continue;
+            }
+            if line.starts_with("hostname ") || line == "rollback-hostname" {
+                match profile::save_name(Path::new(&args[1]), line.strip_prefix("hostname ")) {
+                    Ok(()) => println!("settings saved; restart to apply"),
+                    Err(e) => println!("settings failed: {e}"),
+                }
+                continue;
+            }
             if line == "quit" {
                 break;
             }
@@ -413,13 +502,21 @@ fn main() -> io::Result<()> {
                 )
                 && let Some((session, path)) = rest.split_once(' ')
             {
-                let ok = control
+                let result = control
                     .lock()
                     .unwrap()
                     .launches
                     .transfers(session, None)
-                    .is_some_and(|t| t.lock().unwrap().grant(kind, Path::new(path)).is_ok());
-                println!("transfer-grant {ok}");
+                    .ok_or(io::Error::other("unknown, inactive or expired session"))
+                    .and_then(|t| t.lock().unwrap().grant(kind, Path::new(path)));
+                match result {
+                    Ok(()) => println!(
+                        "transfer-grant true session={session} {kind} path={path:?} expires=session-end"
+                    ),
+                    Err(e) => println!(
+                        "transfer-grant false session={session} {kind} path={path:?} error={e}"
+                    ),
+                }
                 continue;
             }
             if let Some(args) = line.strip_prefix("pin ") {
@@ -428,13 +525,18 @@ fn main() -> io::Result<()> {
                     && pin.len() == 4
                     && pin.bytes().all(|b| b.is_ascii_digit())
                 {
-                    println!(
-                        "decision {}",
-                        control
-                            .lock()
-                            .unwrap()
-                            .decide(id, Decision::Pin(pin.as_bytes().try_into().unwrap()))
-                    );
+                    let accepted = control
+                        .lock()
+                        .unwrap()
+                        .decide(id, Decision::Pin(pin.as_bytes().try_into().unwrap()));
+                    let outcome = if accepted {
+                        "PIN submitted; waiting for proof"
+                    } else {
+                        "stale request; select a pending device"
+                    };
+                    println!("decision {accepted} request={id} {outcome}");
+                } else {
+                    println!("invalid PIN command: pin REQUEST FOUR_DIGITS");
                 }
                 continue;
             }
@@ -446,14 +548,24 @@ fn main() -> io::Result<()> {
                     "approve" => Decision::Approve,
                     _ => continue,
                 };
-                println!("decision {}", control.lock().unwrap().decide(k, d));
+                let accepted = control.lock().unwrap().decide(k, d);
+                let outcome = match (accepted, cmd) {
+                    (false, _) => "stale request",
+                    (true, "cancel") => "declined",
+                    _ => "PIN required; enrollment declined",
+                };
+                println!("decision {accepted} request={k} {outcome}");
             }
         }
         control.lock().unwrap().stop();
     });
-    println!("ready {bind}:{port} rtsp {}", port + 21);
+    println!(
+        "ready {bind}:{port} rtsp {} host={hostname:?}; enter help for commands",
+        port + 21
+    );
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stopping {
+        pairing.lock().unwrap().expire();
         state.lock().unwrap().launches.reap();
         workers.retain(|w| !w.is_finished());
         for (l, transport) in [
@@ -510,7 +622,9 @@ fn main() -> io::Result<()> {
     for w in workers {
         let _ = w.join();
     }
-    Ok(())
+    let st = state.lock().unwrap();
+    *next = st.next;
+    Ok(st.restart)
 }
 
 #[cfg(test)]
@@ -526,7 +640,7 @@ mod tests {
             for _ in 0..256 {
                 x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
                 if x >> 63 == 0 {
-                    let r = state.register(Instant::now() + Duration::from_secs(30));
+                    let r = state.register(Instant::now() + Duration::from_secs(30), String::new());
                     assert_eq!(r.is_some(), requests.len() < 8);
                     if let Some((k, rx)) = r {
                         assert!(requests.insert(k, rx).is_none())
@@ -544,13 +658,13 @@ mod tests {
             for rx in requests.into_values() {
                 assert!(matches!(rx.recv(), Ok(Decision::Shutdown)))
             }
-            assert!(state.register(Instant::now()).is_none());
+            assert!(state.register(Instant::now(), String::new()).is_none());
         }
     }
     #[test]
     fn late_approval() {
         let mut s = State::default();
-        let (k, _rx) = s.register(Instant::now()).unwrap();
+        let (k, _rx) = s.register(Instant::now(), String::new()).unwrap();
         assert!(!s.decide(k, Decision::Approve));
     }
 }

@@ -33,6 +33,7 @@ def ports():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--moonlight", type=Path)
+    parser.add_argument("--rust-client", type=Path)
     parser.add_argument("--host", type=Path, default=Path("cmake-build-rust/release/sunshine-host.exe"))
     args = parser.parse_args()
     host = args.host.resolve()
@@ -56,7 +57,7 @@ def main():
         threading.Thread(target=read_events,daemon=True).start()
         def event(prefix):
             value=events.get(timeout=20)
-            while prefix != "serverinfo" and value == "serverinfo":
+            while (prefix != "serverinfo" and value == "serverinfo") or value.startswith("pair "):
                 value=events.get(timeout=20)
             assert value.startswith(prefix), value
             return value
@@ -87,6 +88,21 @@ def main():
         other=child([host,root/"collision",str(base)],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         assert other.wait(timeout=5)!=0
         print("PASS discovery, protected routes, missing RTSP reservation, bind collision",flush=True)
+        if args.rust_client:
+            wrong = child([args.rust_client.resolve(), "--pair", f"127.0.0.1:{base}", root/"wrong-pin-peer"],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wrong.stdin.write(b"2748")
+            wrong.stdin.close()
+            key = event("pending ").split()[1]
+            command("pin " + key + " malformed")
+            event("invalid PIN")
+            command("pin " + key + " 2749")
+            event("decision true")
+            assert wrong.wait(timeout=15) != 0
+            command("pin " + key + " 2748")
+            event("decision false")
+            assert not (root/"profile/clients.pem").exists()
+            print("PASS real peer rejected incorrect PIN; malformed and stale submissions did not enroll it",flush=True)
         if args.moonlight:
             env=dict(os.environ,QT_QUICK_BACKEND="software",QT_LOGGING_RULES="*.debug=false;*.info=false")
             pin=f"{secrets.randbelow(10000):04d}"

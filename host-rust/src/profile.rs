@@ -87,6 +87,12 @@ pub fn open(dir: &Path) -> io::Result<(File, String, String)> {
         return Err(io::Error::other("invalid host identity"));
     }
     let name = fs::read_to_string(dir.join("hostname"))?;
+    validate_name(&name)?;
+    Ok((lock, id, name))
+}
+
+/// Validate a hostname before storing or rendering it in discovery XML.
+fn validate_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 63
         || !name
@@ -95,7 +101,22 @@ pub fn open(dir: &Path) -> io::Result<(File, String, String)> {
     {
         return Err(io::Error::other("invalid sandbox hostname"));
     }
-    Ok((lock, id, name))
+    Ok(())
+}
+
+/// Save the previous hostname before applying an operator edit or rollback.
+pub fn save_name(dir: &Path, value: Option<&str>) -> io::Result<()> {
+    let name = dir.join("hostname");
+    let backup = dir.join("hostname.previous");
+    let requested = match value {
+        Some(v) => v.to_string(),
+        None => fs::read_to_string(&backup)?,
+    };
+    validate_name(&requested)?;
+    if value.is_some() {
+        replace(&backup, &fs::read_to_string(&name)?)?;
+    }
+    replace(&name, &requested)
 }
 
 #[cfg(test)]
@@ -121,6 +142,12 @@ mod tests {
             assert_eq!(fs::read_to_string(&dest).unwrap(), id);
             fs::set_permissions(dest, original).unwrap();
         }
+        assert!(save_name(&dir, None).is_err());
+        assert!(save_name(&dir, Some("<bad>")).is_err());
+        save_name(&dir, Some("Fixture")).unwrap();
+        assert_eq!(open(&dir).unwrap().2, "Fixture");
+        save_name(&dir, None).unwrap();
+        assert_eq!(open(&dir).unwrap().2, "Sunshine Rust Sandbox");
         let name = dir.join("hostname");
         fs::write(&name, "invalid<tag>").unwrap();
         assert!(open(&dir).is_err());

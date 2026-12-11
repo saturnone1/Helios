@@ -25,6 +25,12 @@ fn rejected() -> io::Error {
     io::Error::other("invalid pairing exchange")
 }
 
+/// Display the same DER digest used to identify an authenticated session owner.
+pub fn fingerprint(encoded: &str) -> Option<String> {
+    let cert = X509::from_pem(&hex::decode(encoded).ok()?).ok()?;
+    Some(hex::encode(sha256(&cert.to_der().ok()?)))
+}
+
 /// Persistent process identity, enrolled leaf certificates and bounded in-flight exchanges.
 pub struct Pairing {
     key: PKey<Private>,
@@ -35,6 +41,7 @@ pub struct Pairing {
 }
 /// A client must complete each step once before expiry.
 struct Exchange {
+    request: u64,
     end: Instant,
     cert: X509,
     key: [u8; 16],
@@ -122,9 +129,29 @@ impl Pairing {
     pub fn trusted(&self, peer: &X509) -> bool {
         self.clients.iter().any(|cert| cert == peer)
     }
+    /// Report unfinished PIN proofs when their protocol deadline passes.
+    pub fn expire(&mut self) {
+        self.active.retain(|id, e| {
+            let live = e.end > Instant::now();
+            if !live {
+                println!(
+                    "pair {} expired during verification device={id:?}",
+                    e.request
+                );
+            }
+            live
+        });
+    }
     /// Bind a validated operator PIN to this registration and release the public certificate.
-    pub fn begin(&mut self, id: &str, cert: &str, salt: &str, pin: [u8; 4]) -> io::Result<String> {
-        self.active.retain(|_, v| v.end > Instant::now());
+    pub fn begin(
+        &mut self,
+        request: u64,
+        id: &str,
+        cert: &str,
+        salt: &str,
+        pin: [u8; 4],
+    ) -> io::Result<String> {
+        self.expire();
         if id.is_empty() || id.len() > 128 || self.active.contains_key(id) || self.active.len() >= 8
         {
             return Err(rejected());
@@ -143,6 +170,7 @@ impl Pairing {
         self.active.insert(
             id.into(),
             Exchange {
+                request,
                 end: Instant::now() + Duration::from_secs(30),
                 cert,
                 key: sha256(&salt)[..16].try_into().unwrap(),
@@ -153,10 +181,27 @@ impl Pairing {
     }
     /// Consume one step and publish trust only after validating both PIN transcript and signature.
     pub fn advance(&mut self, id: &str, step: &str, input: &str) -> io::Result<String> {
-        let mut e = self.active.remove(id).ok_or_else(rejected)?;
+        let e = self.active.remove(id).ok_or_else(rejected)?;
+        let request = e.request;
         if Instant::now() >= e.end {
+            println!("pair {request} expired");
             return Err(rejected());
         }
+        let result = self.advance_exchange(id, step, input, e);
+        if result.is_err() {
+            println!("pair {request} rejected device={id:?} stage={step}");
+        }
+        result
+    }
+    /// Verify one protocol message against the consumed exchange.
+    fn advance_exchange(
+        &mut self,
+        id: &str,
+        step: &str,
+        input: &str,
+        mut e: Exchange,
+    ) -> io::Result<String> {
+        let request = e.request;
         let data = hex::decode(input).map_err(|_| rejected())?;
         let (field, payload) = match (&e.phase, step, data.len()) {
             (Phase::Challenge, "clientchallenge", 16) => {
@@ -202,6 +247,7 @@ impl Pairing {
                     )?;
                     self.clients.push(e.cert);
                 }
+                println!("pair {request} enrolled device={id:?}");
                 return Ok("<paired>1</paired>".into());
             }
             _ => return Err(rejected()),
@@ -228,10 +274,10 @@ mod tests {
         let mut host = Pairing::open(&dir).unwrap();
         let cert = hex::encode(host.cert.to_pem().unwrap());
         let salt = hex::encode(nonce);
-        assert!(host.begin("a", &cert, "00", *b"1234").is_err());
-        assert!(host.begin("a", "abcd", &salt, *b"1234").is_err());
-        assert!(host.begin("a", &cert, &salt, *b"1234").is_ok());
-        assert!(host.begin("a", &cert, &salt, *b"1234").is_err());
+        assert!(host.begin(1, "a", &cert, "00", *b"1234").is_err());
+        assert!(host.begin(1, "a", "abcd", &salt, *b"1234").is_err());
+        assert!(host.begin(1, "a", &cert, &salt, *b"1234").is_ok());
+        assert!(host.begin(1, "a", &cert, &salt, *b"1234").is_err());
         assert!(
             host.advance("a", "serverchallengeresp", &"00".repeat(32))
                 .is_err()
@@ -240,7 +286,7 @@ mod tests {
             host.advance("a", "clientchallenge", &"00".repeat(16))
                 .is_err()
         );
-        host.begin("a", &cert, &salt, *b"1234").unwrap();
+        host.begin(1, "a", &cert, &salt, *b"1234").unwrap();
         host.advance("a", "clientchallenge", &"00".repeat(16))
             .unwrap();
         host.advance("a", "serverchallengeresp", &"00".repeat(32))

@@ -63,11 +63,11 @@
           </template>
 
           <div class="config-actions">
-            <button class="btn btn-primary" @click="save">
+            <button class="btn btn-primary" :disabled="restarting" @click="save">
               <save :size="18" class="icon"></save>
               {{ $t('_common.save') }}
             </button>
-            <button class="btn btn-success" @click="apply" v-if="saved && !restarted">
+            <button class="btn btn-success" :disabled="restarting" @click="apply" v-if="saved && !restarted">
               <check :size="18" class="icon"></check>
               {{ $t('_common.apply') }}
             </button>
@@ -76,7 +76,9 @@
 
         <!-- Tab content -->
         <div class="config-content">
-          <div class="alert alert-success mb-4" v-if="saved && !restarted">
+          <div v-if="restartError" class="alert alert-danger" role="alert">{{ $t(restartError) }}</div>
+          <div v-if="restarting" class="alert alert-info" role="status">{{ $t('config.restart_wait') }}</div>
+          <div class="alert alert-success mb-4" v-if="saved && !restarted && !restarting">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.apply_note') }}
           </div>
           <div class="alert alert-success mb-4" v-if="restarted">
@@ -229,6 +231,8 @@
         sessionHostManaged: false,
         saved: false,
         restarted: false,
+        restarting: false,
+        restartError: null,
         config: null,
         currentTab: "general",
         searchQuery: "",
@@ -350,6 +354,7 @@
         return structuredClone(toRaw(this.config));
       },
       save() {
+        this.restartError = null;
         this.saved = false;
         this.restarted = false;
 
@@ -371,34 +376,46 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
-        }).then((r) => {
-          if (r.status === 200) {
-            this.saved = true
-            return this.saved
-          }
-          else {
-            return false
-          }
+        }).then(async (response) => {
+          this.saved = response.ok && (await response.json()).status === true;
+          if (!this.saved) this.restartError = 'config.save_failure';
+          return this.saved;
+        }).catch(() => {
+          this.restartError = 'config.save_failure';
+          return false;
         });
       },
-      apply() {
-        this.saved = this.restarted = false;
-        let saved = this.save();
-
-        saved.then((result) => {
-          if (result === true) {
-            this.restarted = true;
-            setTimeout(() => {
-              this.saved = this.restarted = false;
-            }, 5000);
-            apiFetch("./api/restart", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json"
-              }
-            });
+      /** Save edits, request restart and verify the authenticated endpoint after a disconnect. */
+      async apply() {
+        this.restarting = true;
+        try {
+          if (!await this.save()) return;
+          let interrupted = false;
+          try {
+            const restart = await apiFetch('./api/restart', {method: 'POST', signal: AbortSignal.timeout(4000)});
+            if (!restart.ok) throw new Error('rejected');
+          } catch (error) {
+            if (!(error instanceof TypeError) && error.name !== 'TimeoutError') throw error;
+            interrupted = error instanceof TypeError;
           }
-        });
+          for (let attempt = 0; attempt < 20; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            try {
+              const health = await apiFetch('./api/config', {cache: 'no-store', signal: AbortSignal.timeout(1000)});
+              if (health.ok && (await health.json()).status === true && interrupted) {
+                this.restarted = true;
+                return;
+              }
+            } catch (error) {
+              if (error instanceof TypeError) interrupted = true;
+            }
+          }
+          throw new Error('unconfirmed');
+        } catch {
+          this.restartError = 'config.restart_failure';
+        } finally {
+          this.restarting = false;
+        }
       },
       handleSearch() {
         // Clear all highlighting

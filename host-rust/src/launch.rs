@@ -9,6 +9,7 @@ use std::{
 
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
+    alias: u64,
     transfers: std::sync::Arc<std::sync::Mutex<crate::transfer::Transfers>>,
     owner: [u8; 32],
     key: [u8; 16],
@@ -79,7 +80,9 @@ impl Launches {
             .spawn()?;
         self.used.insert(fingerprint);
         println!("transfer-session {}", hex::encode(fingerprint));
+        static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.sessions.push(Session {
+            alias: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             transfers: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::transfer::Transfers::for_stream(streams.stop.clone()),
             )),
@@ -94,6 +97,24 @@ impl Launches {
         });
         Ok(())
     }
+    /// List exact owners and scopes available to the local operator.
+    pub fn describe(&mut self) {
+        self.reap();
+        println!(
+            "sessions {} (file grants expire when session ends; text clipboard is separate)",
+            self.sessions.len()
+        );
+        for s in &self.sessions {
+            println!(
+                "session {} device={} playing={} alias=S{} {}",
+                hex::encode(openssl::sha::sha256(&s.key)),
+                hex::encode(s.owner),
+                s.streams.playing(),
+                s.alias,
+                s.transfers.lock().unwrap().scope()
+            );
+        }
+    }
     /// Resolve a live generation and, for network commands, the paired peer.
     pub fn transfers(
         &mut self,
@@ -106,7 +127,8 @@ impl Launches {
             .find(|s| {
                 s.streams.playing()
                     && peer.is_none_or(|p| p == s.owner)
-                    && hex::encode(openssl::sha::sha256(&s.key)) == id
+                    && (hex::encode(openssl::sha::sha256(&s.key)) == id
+                        || (peer.is_none() && id == format!("S{}", s.alias)))
             })
             .map(|s| s.transfers.clone())
     }

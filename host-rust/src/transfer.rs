@@ -16,6 +16,7 @@ type Reply = Result<Vec<u8>, &'static str>;
 /// Operator-approved file identity, retained by handle.
 struct Source {
     name: String,
+    path: std::path::PathBuf,
     file: File,
     removable: bool,
 }
@@ -42,6 +43,7 @@ struct Receipt {
 pub struct Transfers {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     dir: Option<Directory>,
+    destination_path: Option<std::path::PathBuf>,
     source: Option<Source>,
     active: Option<Active>,
     done: BTreeMap<String, Receipt>,
@@ -74,13 +76,34 @@ impl Transfers {
         }
     }
 
+    /// Describe only the current operator-authorized transfer paths.
+    pub fn scope(&self) -> String {
+        let source = self.source.as_ref().map_or_else(
+            || "no access".to_owned(),
+            |s| {
+                format!(
+                    "{} {:?}",
+                    if s.removable { "read and move" } else { "read" },
+                    s.path
+                )
+            },
+        );
+        let destination = self
+            .destination_path
+            .as_ref()
+            .map_or_else(|| "no access".to_owned(), |p| format!("write {p:?}"));
+        format!("host-to-client: {source}; client-to-host: {destination}; expires=session-end")
+    }
     /// Install a local console grant only while no operation is active.
     pub fn grant(&mut self, kind: &str, path: &Path) -> std::io::Result<()> {
         if self.active.is_some() {
             return Err(std::io::Error::other("busy"));
         }
         match kind {
-            "grant-destination" => self.dir = Some(Directory::open(path)?),
+            "grant-destination" => {
+                self.dir = Some(Directory::open(path)?);
+                self.destination_path = Some(path.into());
+            }
             "grant-source" | "grant-move-source" => {
                 let name = path
                     .file_name()
@@ -88,6 +111,7 @@ impl Transfers {
                     .ok_or(std::io::Error::other("invalid name"))?;
                 let removable = kind == "grant-move-source";
                 self.source = Some(Source {
+                    path: path.into(),
                     name: name.into(),
                     file: Directory::source(path, removable)?,
                     removable,

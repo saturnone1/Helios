@@ -2,6 +2,47 @@
   <Navbar></Navbar>
   <div id="content" class="container">
     <h1 class="my-4">{{ $t('troubleshooting.troubleshooting') }}</h1>
+    <!-- Logs -->
+    <div class="card my-4">
+      <div class="card-body">
+        <h2 id="logs">{{ $t('troubleshooting.logs') }}</h2>
+        <div class="d-flex justify-content-between align-items-baseline py-2">
+          <p>{{ $t('troubleshooting.logs_desc') }}</p>
+          <div class="input-group" style="max-width: 300px">
+            <label for="log-filter" class="visually-hidden">{{ $t('troubleshooting.logs_find') }}</label>
+            <span class="input-group-text">
+              <search :size="18" class="icon"></search>
+            </span>
+            <input id="log-filter" type="text" class="form-control" v-model="logFilter" :placeholder="$t('troubleshooting.logs_find')" />
+          </div>
+        </div>
+        <div>
+          <div class="troubleshooting-logs" ref="logsContainer">
+            <div class="log-nav-overlay">
+              <div class="log-nav-controls">
+                <button class="log-nav-btn" @click="scrollLogsTo('top')" title="Jump to Top">
+                  <chevrons-up :size="18" class="icon"></chevrons-up>
+                </button>
+                <button class="log-nav-btn" @click="navigateToLog('prev')" :disabled="!hasPrevLog" title="Previous Warning/Error">
+                  <chevron-up :size="18" class="icon"></chevron-up>
+                </button>
+                <button class="log-nav-btn" @click="navigateToLog('next')" :disabled="!hasNextLog" title="Next Warning/Error">
+                  <chevron-down :size="18" class="icon"></chevron-down>
+                </button>
+                <button class="log-nav-btn" @click="scrollLogsTo('bottom')" title="Jump to Bottom">
+                  <chevrons-down :size="18" class="icon"></chevrons-down>
+                </button>
+                <button class="log-nav-btn" @click="copyLogs" title="Copy Logs">
+                  <check :size="18" class="icon text-success" v-if="logsCopied"></check>
+                  <copy :size="18" class="icon" v-else></copy>
+                </button>
+              </div>
+            </div>
+            <pre class="mb-0" v-html="highlightedLogs"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="card my-4" v-if="permissions.length || permissionError">
       <div class="card-body">
         <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap mb-2">
@@ -459,47 +500,7 @@
         </li>
       </ul>
     </div>
-    <!-- Logs -->
-    <div class="card my-4">
-      <div class="card-body">
-        <h2 id="logs">{{ $t('troubleshooting.logs') }}</h2>
-        <div class="d-flex justify-content-between align-items-baseline py-2">
-          <p>{{ $t('troubleshooting.logs_desc') }}</p>
-          <div class="input-group" style="max-width: 300px">
-            <label for="log-filter" class="visually-hidden">{{ $t('troubleshooting.logs_find') }}</label>
-            <span class="input-group-text">
-              <search :size="18" class="icon"></search>
-            </span>
-            <input id="log-filter" type="text" class="form-control" v-model="logFilter" :placeholder="$t('troubleshooting.logs_find')" />
-          </div>
-        </div>
-        <div>
-          <div class="troubleshooting-logs" ref="logsContainer">
-            <div class="log-nav-overlay">
-              <div class="log-nav-controls">
-                <button class="log-nav-btn" @click="scrollLogsTo('top')" title="Jump to Top">
-                  <chevrons-up :size="18" class="icon"></chevrons-up>
-                </button>
-                <button class="log-nav-btn" @click="navigateToLog('prev')" :disabled="!hasPrevLog" title="Previous Warning/Error">
-                  <chevron-up :size="18" class="icon"></chevron-up>
-                </button>
-                <button class="log-nav-btn" @click="navigateToLog('next')" :disabled="!hasNextLog" title="Next Warning/Error">
-                  <chevron-down :size="18" class="icon"></chevron-down>
-                </button>
-                <button class="log-nav-btn" @click="scrollLogsTo('bottom')" title="Jump to Bottom">
-                  <chevrons-down :size="18" class="icon"></chevrons-down>
-                </button>
-                <button class="log-nav-btn" @click="copyLogs" title="Copy Logs">
-                  <check :size="18" class="icon text-success" v-if="logsCopied"></check>
-                  <copy :size="18" class="icon" v-else></copy>
-                </button>
-              </div>
-            </div>
-            <pre class="mb-0" v-html="highlightedLogs"></pre>
-          </div>
-        </div>
-      </div>
-    </div>
+
   </div>
 
 </template>
