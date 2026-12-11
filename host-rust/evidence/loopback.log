@@ -1,0 +1,4 @@
+PASS discovery, protected routes, missing RTSP reservation, bind collision
+PASS portable C++ Moonlight pair reached getservercert and host cancelled
+PASS forced child exit, socket and lock reacquisition, stable UUID
+PASS concurrent admission, timeout, late approval, shutdown and empty trust

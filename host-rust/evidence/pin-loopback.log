@@ -1,0 +1,6 @@
+PASS discovery, protected routes, missing RTSP reservation, bind collision
+PASS portable C++ Moonlight PIN and authenticated TLS pairchallenge
+PASS legacy Moonlight list returned Desktop after profile reopen
+PASS legacy Moonlight list returned Desktop after profile reopen
+PASS forced child exit, socket and lock reacquisition, stable UUID
+PASS concurrent admission, timeout, late approval and shutdown
