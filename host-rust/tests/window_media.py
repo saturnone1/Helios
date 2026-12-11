@@ -15,6 +15,9 @@ import tempfile
 def target(root):
     import tkinter as tk
 
+    display_test = (root / "monitor-pattern").exists()
+    if display_test:
+        ctypes.windll.user32.SetProcessDPIAware()
     gui = tk.Tk()
     gui.title("Sunshine owned capture fixture")
     canvas = tk.Canvas(gui, width=320, height=180, bg="#302040")
@@ -25,7 +28,22 @@ def target(root):
         canvas.coords(bar, (frame * 7) % 280, 0, (frame * 7) % 280 + 40, 180)
         gui.after(30, animate, frame + 1)
 
-    if (root / "resize").exists():
+    if display_test:
+        gui.overrideredirect(True)
+        gui.attributes("-topmost", True)
+        width, height = gui.winfo_screenwidth(), gui.winfo_screenheight()
+        gui.geometry(f"{width}x{height}+0+0")
+        canvas.configure(bg="#785028", borderwidth=0, highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        canvas.itemconfigure(bar, fill="#285078", outline="")
+
+        def animate(frame):
+            canvas.coords(bar, 0, 0, width * (2 + frame % 12) // 16, height)
+            gui.after(65, animate, frame + 1)
+
+        gui.after(12000, gui.destroy)
+        (root / "screen-size").write_text(f"{width}x{height}")
+    elif (root / "resize").exists():
 
         def resize():
             gui.geometry("480x270")

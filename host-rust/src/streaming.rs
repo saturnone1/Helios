@@ -217,6 +217,11 @@ fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Res
     let dims = format!("{}x{}", format.width, format.height);
     #[cfg(windows)]
     {
+        if env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some() && !target.exposed() {
+            return Err(io::Error::other(
+                "test pattern does not cover the visible display",
+            ));
+        }
         let helper = env::current_exe()?.with_file_name("process-audio.exe");
         children.0.push(
             Command::new(helper)
@@ -240,11 +245,26 @@ fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Res
                 "-i",
                 "pipe:0",
             ]);
+        let monitor = env::var("SUNSHINE_MONITOR_INDEX")
+            .ok()
+            .map(|s| s.parse::<u32>().map_err(|_| invalid()))
+            .transpose()?;
+        let source = match monitor {
+            Some(index) => format!("monitor_idx={index}"),
+            None => format!("hwnd={}", target.window),
+        };
         let graph = format!(
-            "gfxcapture=hwnd={}:capture_cursor=0:display_border=1:max_framerate={}:width={}:height={}:resize_mode=scale,hwdownload,format=bgra,format=yuv420p",
-            target.window, format.fps, format.width, format.height
+            "gfxcapture={source}:capture_cursor=0:display_border=1:max_framerate={}:width={}:height={}:resize_mode=scale:scale_mode=point,hwdownload,format=bgra",
+            format.fps, format.width, format.height
         );
-        video.args([
+        let mut acquisition = Command::new(&ffmpeg);
+        let guarded = monitor.is_some() && env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some();
+        let capture = if guarded {
+            &mut acquisition
+        } else {
+            &mut video
+        };
+        capture.args([
             "-init_hw_device",
             "d3d11va=scope:0",
             "-filter_hw_device",
@@ -254,6 +274,39 @@ fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Res
             "-filter_complex",
             &graph,
         ]);
+        if guarded {
+            acquisition
+                .args([
+                    "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            children.0.push(acquisition.spawn()?);
+            let reader = children.0.last_mut().unwrap().stdout.take().unwrap();
+            let gate = env::current_exe()?.with_file_name("pattern-gate.exe");
+            children.0.push(
+                Command::new(gate)
+                    .args([format.width.to_string(), format.height.to_string()])
+                    .stdin(reader)
+                    .stdout(Stdio::piped())
+                    .spawn()?,
+            );
+            video
+                .stdin(children.0.last_mut().unwrap().stdout.take().unwrap())
+                .args([
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "bgra",
+                    "-s",
+                    &dims,
+                    "-framerate",
+                    &format.fps.to_string(),
+                    "-i",
+                    "pipe:0",
+                ]);
+        }
     }
     #[cfg(not(windows))]
     {
@@ -373,6 +426,52 @@ fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Res
     }
     Ok(children)
 }
+/// Remember only successfully delivered transitions so an owned window can receive its releases.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct FocusInput(Vec<Input>);
+#[cfg(any(windows, test))]
+impl FocusInput {
+    fn send(
+        &mut self,
+        event: Input,
+        mut deliver: impl FnMut(Input) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let release = match event {
+            Input::Key(k, pressed) => Some((Input::Key(k, false), pressed)),
+            Input::Button(b, pressed) => Some((Input::Button(b, false), pressed)),
+            Input::Position(..) => None,
+        };
+        if let Some((up, false)) = release
+            && !self.0.contains(&up)
+        {
+            return Ok(());
+        }
+        deliver(event)?;
+        if let Some((up, pressed)) = release {
+            self.0.retain(|held| *held != up);
+            if pressed {
+                self.0.push(up);
+            }
+        }
+        Ok(())
+    }
+    fn release(&mut self, mut deliver: impl FnMut(Input) -> io::Result<()>) -> io::Result<()> {
+        while let Some(&event) = self.0.last() {
+            deliver(event)?;
+            self.0.pop();
+        }
+        Ok(())
+    }
+}
+#[cfg(windows)]
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(held) = &mut self.monitor_input {
+            let _ = held.release(|e| self.target.deliver(e));
+        }
+    }
+}
 struct Runtime {
     children: Children,
     inputs: [UdpSocket; 2],
@@ -387,7 +486,10 @@ struct Runtime {
     keyid: u32,
     format: Format,
     control_count: Option<u32>,
+    #[cfg(windows)]
+    monitor_input: Option<FocusInput>,
 }
+
 impl Runtime {
     fn new(
         s: &Streams,
@@ -396,6 +498,13 @@ impl Runtime {
         key: [u8; 16],
         keyid: u32,
     ) -> io::Result<Self> {
+        #[cfg(windows)]
+        if !s.peer_ip.is_loopback()
+            && (env::var_os("SUNSHINE_MONITOR_INDEX").is_some()
+                || env::var_os("SUNSHINE_AUDIO_ENDPOINT").is_some())
+        {
+            return Err(invalid());
+        }
         let inputs = [
             UdpSocket::bind(("127.0.0.1", 0))?,
             UdpSocket::bind(("127.0.0.1", 0))?,
@@ -428,6 +537,8 @@ impl Runtime {
             keyid,
             format,
             control_count: None,
+            #[cfg(windows)]
+            monitor_input: env::var_os("SUNSHINE_MONITOR_INDEX").map(|_| FocusInput::default()),
         })
     }
     fn run(&mut self, stop: &AtomicBool) -> io::Result<()> {
@@ -438,6 +549,12 @@ impl Runtime {
         let mut connected = false;
         let mut last_ping = [Instant::now(); 2];
         while !stop.load(Ordering::Acquire) {
+            #[cfg(windows)]
+            if let Some(held) = &mut self.monitor_input
+                && !self.target.focused()
+            {
+                held.release(|e| self.target.deliver(e))?;
+            }
             for child in &mut self.children.0 {
                 if child.try_wait()?.is_some() {
                     return Err(io::Error::other("capture process stopped"));
@@ -459,6 +576,15 @@ impl Runtime {
                         if let Some(event) =
                             input(&self.key, &mut self.control_count, packet.data())
                         {
+                            #[cfg(windows)]
+                            if let Some(held) = &mut self.monitor_input {
+                                if self.target.focused() {
+                                    held.send(event, |e| self.target.deliver(e))?;
+                                }
+                            } else {
+                                self.target.deliver(event)?;
+                            }
+                            #[cfg(not(windows))]
                             self.target.deliver(event)?;
                         }
                     }
@@ -554,5 +680,31 @@ fn input(key: &[u8; 16], previous: &mut Option<u32>, data: &[u8]) -> Option<Inpu
         }
         k @ (8 | 9) if p.len() == 13 => Some(Input::Button(p[12], k == 8)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn focus_loss_releases_only_delivered_events_once() {
+        let mut held = FocusInput::default();
+        held.send(Input::Key(65, true), |_| Ok(())).unwrap();
+        held.send(Input::Key(65, true), |_| Ok(())).unwrap();
+        held.send(Input::Button(1, true), |_| Ok(())).unwrap();
+        assert!(
+            held.send(Input::Key(66, true), |_| Err(io::Error::other("gone")))
+                .is_err()
+        );
+        let mut seen = Vec::new();
+        held.release(|e| {
+            seen.push(e);
+            Ok(())
+        })
+        .unwrap();
+        held.send(Input::Key(65, false), |_| panic!("duplicate release"))
+            .unwrap();
+        held.release(|_| panic!("already released")).unwrap();
+        assert!(seen == [Input::Button(1, false), Input::Key(65, false)]);
     }
 }

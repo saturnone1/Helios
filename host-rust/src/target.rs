@@ -9,6 +9,18 @@ pub struct Target {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        size: u32,
+        bounds: [i32; 4],
+        work: [i32; 4],
+        flags: u32,
+    }
     #[link(name = "user32")]
     unsafe extern "system" {
         fn EnumWindows(
@@ -16,11 +28,59 @@ mod windows {
             param: isize,
         ) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetForegroundWindow() -> isize;
+        fn WindowFromPoint(point: Point) -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(handle: isize, info: *mut MonitorInfo) -> i32;
         fn GetClientRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
     }
     impl Target {
+        /// Check the owned window is actually exposed before opening a fixture monitor source.
+        pub fn exposed(self) -> bool {
+            let mut rect = [0; 4];
+            if unsafe { GetWindowRect(self.window as isize, &mut rect) } == 0 {
+                return false;
+            }
+            let mut info = MonitorInfo {
+                size: std::mem::size_of::<MonitorInfo>() as u32,
+                bounds: [0; 4],
+                work: [0; 4],
+                flags: 0,
+            };
+            let monitor = unsafe { MonitorFromWindow(self.window as isize, 0) };
+            if monitor == 0
+                || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0
+                || rect != info.bounds
+            {
+                return false;
+            }
+            let [l, t, r, b] = rect;
+            if r <= l || b <= t {
+                return false;
+            }
+            [
+                (l, t),
+                (r - 1, t),
+                (l, b - 1),
+                (r - 1, b - 1),
+                ((l + r) / 2, (t + b) / 2),
+            ]
+            .iter()
+            .all(|&(x, y)| {
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(WindowFromPoint(Point { x, y }), &mut pid);
+                }
+                pid == self.pid
+            })
+        }
+        /// Only the selected HWND may receive new monitor-session input.
+        pub fn focused(self) -> bool {
+            unsafe { GetForegroundWindow() == self.window as isize }
+        }
         /// Select the visible top-level window created by the launched process.
         pub fn resolve(pid: u32) -> io::Result<Self> {
             unsafe extern "system" fn visit(window: isize, ctx: isize) -> i32 {
@@ -91,6 +151,7 @@ mod windows {
     }
 }
 /// Restricted application-level key and button events.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Input {
     Key(u8, bool),
     Button(u8, bool),

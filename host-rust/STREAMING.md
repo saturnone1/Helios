@@ -1,5 +1,34 @@
 # GameStream host verification
 
+## Windows monitor and endpoint follow-up
+
+On this Windows 11 PC the 2560×1440 primary monitor was displaying Windows LockApp. A temporary borderless topmost fixture had the correct monitor bounds. Windows hit testing showed another process at the center and corners. WGC captured 30 frames and eight distinct images of the owned HWND. Whole-display WGC and DXGI probes did not see the fixture pattern. The encoder's pattern gate forwarded zero monitor frames. On the final build, the fixture fails before opening the monitor source when its window does not cover the visible display. A successful physical-display stream, visual continuity and hardware decode of that stream are pending a normal owner unlock.
+
+The host accepts a local `SUNSHINE_MONITOR_INDEX` for WGC monitor acquisition and `SUNSHINE_AUDIO_ENDPOINT` for shared-mode WASAPI render-endpoint loopback. Both modes require a localhost session. The default remains the launched HWND and process-tree loopback. During the test, the host accepts only frames whose entire image matches the two-color moving fixture before encoding. Endpoint mode checks active render-session ownership before capture and before each packet is forwarded. A second owned renderer on the same endpoint stopped the helper. Reopening the original endpoint after that renderer exited produced 48,000 stereo frames. The helper retries transient endpoint invalidation or timeout using the same endpoint ID. Driver removal and live device invalidation have not been exercised.
+
+All three render endpoints had zero unrelated active sessions before acquisition. On the G435 headset, AMD HDMI and High Definition Audio speakers, each 2-second run produced 96,000 stereo frames, 200 silent-flagged packets and peak zero. The tone renderer's session peak was 0.0500, its clock advanced and the endpoint meter remained zero. Native 48 kHz stereo float capture reproduced the result with conversion disabled. At both 44.1 and 48 kHz renderer rates, the headset loopback also returned 144,000 frames with zero amplitude at 440, 880 and 1300 Hz. In an authenticated run with genuine endpoint capture the pinned Rust client decoded 237,360 stereo frames, all zero. Non-silent endpoint audio through the encoder and client playback remains unverified. The lock state coincided with this behavior; its causal role requires an unlocked comparison.
+
+Window-scoped regression passed on this build with 146 frames and 82 distinct images. Two independent sessions used separate trust and capture processes. During audio or video process loss, the healthy sibling completed 147 video frames and 237,360 stereo PCM frames in each trial. First H.264 writes took 471 and 379 ms. Host restart reaped four descendants and produced 146 frames using saved trust. Focus-loss release, duplicate-release suppression, partial-overlay rejection, the endpoint retry policy, Clippy and the release build passed. Monitor-session target delivery under real foreground changes, concurrent physical display acquisition and user-visible mode transitions remain pending. The fixture changes no display modes or audio settings and stores no machine audio or unvalidated desktop image as evidence.
+
+Local binaries are under `cmake-build-rust/pins/e6e3b0c7`. SHA-256 values:
+
+| Component | SHA-256 |
+| --- | --- |
+| Windows host | e6e3b0c7a7f20d6c5ac7d1351b57dc697c65746760d57401571390a5a44ac5d7 |
+| Render/process capture helper | 8bfcc354a57091dcaf2bc5dd4f560908b38285deab275a4ffa58652c8a2e0717 |
+| Frame validator | 41e59e6ed89d35df95cc544de31f74bb1613a194f0b3fa3dcc612a973b0f82de |
+| Owned renderer | c7403a189612ee856d13cbfff6098951b36e8d644dc17bbb7dc4d34a3eecb17a |
+| Windows Rust client | c23f15c501839ac613fb1028d4e970503975e22e91b2ce08a0e909583c7f19c8 |
+
+From host-rust under the UCRT64 environment, use the client and FFmpeg paths in the baseline commands below. Select the exact ID of a clean **render** endpoint from the first command. The endpoint test holds raw samples only in memory and reports spectral/count evidence. The wire fixture automatically pairs over localhost and destroys the temporary profile and capture files.
+
+```sh
+build=cmake-build-rust/pins/e6e3b0c7
+"$build/process-audio.exe" --endpoints
+python tests/endpoint.py "$build" "$ENDPOINT_ID"
+python tests/rust_wire.py --client "$client" --ffmpeg "$ffmpeg" --build "$build" --monitor-pattern --endpoint "$ENDPOINT_ID"
+```
+
 On 2026-12-11 a stock Windows Moonlight client paired with the Ubuntu Rust host, displayed its moving window and decoded its private PulseAudio tone. A Windows Rust host delivered hardware-encoded moving video and authenticated input to its selected HWND. Its process-loopback capture delivered silence. A separate Windows test copied the owned renderer's samples into the encoder and verified the decoded tone across the authenticated transport.
 
 ## Builds and native dependencies

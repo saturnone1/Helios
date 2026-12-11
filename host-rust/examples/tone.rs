@@ -15,8 +15,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.get_friendlyname()?,
         device.get_state()?
     );
+    let endpoint_meter = device.get_audiometerinformation()?;
     let mut client = device.get_iaudioclient()?;
-    let format = WaveFormat::new(32, 32, SampleType::Float, 48000, 2, None);
+    let rate = std::env::var("SUNSHINE_TEST_RATE")
+        .ok()
+        .map(|s| s.parse::<u32>())
+        .transpose()?
+        .unwrap_or(48000);
+    if ![44100, 48000].contains(&rate) {
+        return Err("unsupported fixture rate".into());
+    }
+    let format = WaveFormat::new(32, 32, SampleType::Float, rate as usize, 2, None);
     let (period, _) = client.get_device_period()?;
     client.initialize_client(
         &format,
@@ -39,14 +48,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !tap {
         println!("{}", std::process::id());
     }
+    let alternate = std::env::var_os("SUNSHINE_TEST_ALTERNATE_TONE").is_some();
     let mut counter = 0u32;
-    while counter < 48000 * 10 {
+    while counter < rate * 10 {
         event.wait_for_event(1500)?;
         let frames = client.get_available_space_in_frames()?;
         let mut samples = Vec::with_capacity(frames as usize * 8);
         for _ in 0..frames {
+            let hz = if alternate && (counter / rate) % 2 == 1 {
+                880.0
+            } else {
+                440.0
+            };
             let value = (0.05
-                * (f64::from(counter) * std::f64::consts::TAU * 440.0 / 48000.0).sin())
+                * (f64::from(counter) * std::f64::consts::TAU * hz / f64::from(rate)).sin())
                 as f32;
             samples.extend(value.to_le_bytes());
             samples.extend(value.to_le_bytes());
@@ -60,8 +75,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if counter >= 24000 && counter - frames < 24000 {
                 eprintln!(
-                    "Tone session peak {:.4}, render clock {} to {} at {} units per second",
+                    "Tone session peak {:.4}, endpoint peak {:.4}, render clock {} to {} at {} units per second",
                     meter.get_peak_value()?,
+                    endpoint_meter.get_peak_value()?,
                     initial,
                     clock.get_position()?.0,
                     clock.get_frequency()?
