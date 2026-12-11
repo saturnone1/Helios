@@ -216,6 +216,10 @@ impl Target {
                 if down { "keydown" } else { "keyup" },
                 (key.to_ascii_lowercase() as char).to_string(),
             ),
+            Input::Key(0x11 | 0xa2 | 0xa3, down) => (
+                if down { "keydown" } else { "keyup" },
+                "Control_L".to_owned(),
+            ),
             Input::Button(button @ 1..=3, down) => (
                 if down { "mousedown" } else { "mouseup" },
                 button.to_string(),

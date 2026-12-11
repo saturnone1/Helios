@@ -97,7 +97,7 @@ pub struct Streams {
     setup: [bool; 3],
     format: Option<Format>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
-    stop: Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
 }
 impl Streams {
     pub fn new((ip, peer_ip): (IpAddr, IpAddr)) -> io::Result<Self> {
@@ -180,7 +180,11 @@ impl Streams {
         };
         let mut runtime = Runtime::new(self, format, target, key, keyid)?;
         let stop = self.stop.clone();
-        self.worker = Some(thread::spawn(move || runtime.run(&stop)));
+        self.worker = Some(thread::spawn(move || {
+            let result = runtime.run(&stop);
+            stop.store(true, Ordering::Release);
+            result
+        }));
         Ok(())
     }
 }

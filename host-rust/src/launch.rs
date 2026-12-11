@@ -9,6 +9,7 @@ use std::{
 
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
+    transfers: std::sync::Arc<std::sync::Mutex<crate::transfer::Transfers>>,
     owner: [u8; 32],
     key: [u8; 16],
     child: Child,
@@ -20,6 +21,9 @@ struct Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        self.streams
+            .stop
+            .store(true, std::sync::atomic::Ordering::Release);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -74,7 +78,11 @@ impl Launches {
             .stderr(Stdio::null())
             .spawn()?;
         self.used.insert(fingerprint);
+        println!("transfer-session {}", hex::encode(fingerprint));
         self.sessions.push(Session {
+            transfers: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::transfer::Transfers::for_stream(streams.stop.clone()),
+            )),
             owner,
             streams,
             keyid,
@@ -85,6 +93,22 @@ impl Launches {
             sent: 0,
         });
         Ok(())
+    }
+    /// Resolve a live generation and, for network commands, the paired peer.
+    pub fn transfers(
+        &mut self,
+        id: &str,
+        peer: Option<[u8; 32]>,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<crate::transfer::Transfers>>> {
+        self.reap();
+        self.sessions
+            .iter_mut()
+            .find(|s| {
+                s.streams.playing()
+                    && peer.is_none_or(|p| p == s.owner)
+                    && hex::encode(openssl::sha::sha256(&s.key)) == id
+            })
+            .map(|s| s.transfers.clone())
     }
     /// Authenticate a record before dispatch and never share counters across reservations.
     pub fn reply(&mut self, data: &[u8]) -> Option<Vec<u8>> {

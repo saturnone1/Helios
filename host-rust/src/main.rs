@@ -1,4 +1,5 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
+mod granted;
 mod launch;
 #[cfg(windows)]
 mod lifetime;
@@ -7,6 +8,10 @@ mod pairing;
 mod profile;
 mod streaming;
 mod target;
+mod text_clipboard;
+mod transfer;
+#[cfg(target_os = "linux")]
+mod x_selection;
 use pairing::Pairing;
 use std::{
     collections::BTreeMap,
@@ -92,7 +97,7 @@ fn serve(
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut buf = Vec::new();
     let mut chunk = [0; 1024];
-    while !buf.ends_with(b"\r\n\r\n")
+    while !buf.windows(4).any(|v| v == b"\r\n\r\n")
         || (matches!(transport, Transport::Rtsp) && buf.first().is_some_and(|b: &u8| b & 0x80 != 0))
     {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -124,7 +129,8 @@ fn serve(
             continue;
         }
     }
-    let Ok(headers) = std::str::from_utf8(&buf) else {
+    let header_end = buf.windows(4).position(|v| v == b"\r\n\r\n").unwrap() + 4;
+    let Ok(headers) = std::str::from_utf8(&buf[..header_end]) else {
         return Ok(());
     };
     let mut lines = headers.split("\r\n");
@@ -147,6 +153,82 @@ fn serve(
             "RTSP/1.0 {status}\r\nCSeq: {}\r\nContent-Length: 0\r\n\r\n",
             seq.unwrap_or(0)
         );
+    }
+    if let Some(route) = target.and_then(|p| p.strip_prefix("/transfer/v1/")) {
+        let mut result = Err("forbidden");
+        if let Transport::Authenticated(peer) = transport
+            && method == Some("POST")
+            && version == Some("HTTP/1.1")
+            && let Some((command, query)) = route.split_once('?')
+        {
+            let mut fields = BTreeMap::new();
+            let valid = query.split('&').all(|p| {
+                p.split_once('=')
+                    .is_some_and(|(k, v)| fields.insert(k, v).is_none())
+            });
+            let lengths: Vec<_> = headers
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .collect();
+            result = Err("invalid");
+            if valid
+                && lengths.len() == 1
+                && !headers.lines().any(|l| {
+                    l.split_once(':')
+                        .is_some_and(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+                })
+                && let Ok(n) = lengths[0].1.trim().parse::<usize>()
+                && n <= transfer::CHUNK
+                && buf.len() - header_end <= n
+            {
+                let mut body = vec![0; n];
+                let had = buf.len() - header_end;
+                body[..had].copy_from_slice(&buf[header_end..]);
+                let mut pos = had;
+                while pos < n {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(());
+                    }
+                    socket.set_read_timeout(Some(left))?;
+                    let got = s.read(&mut body[pos..])?;
+                    if got == 0 {
+                        return Ok(());
+                    }
+                    pos += got;
+                }
+                let transfer = {
+                    let mut st = state.lock().unwrap();
+                    if st.stopping {
+                        None
+                    } else {
+                        st.launches
+                            .transfers(fields.get("session").copied().unwrap_or(""), Some(peer))
+                    }
+                };
+                result = transfer
+                    .ok_or("forbidden")
+                    .and_then(|t| t.lock().unwrap().run(command, &fields, &body));
+            }
+        }
+        let (status, bytes) = match result {
+            Ok(b) => ("200 OK", b),
+            Err(e) => (
+                match e {
+                    "forbidden" => "403 Forbidden",
+                    "invalid" => "400 Bad Request",
+                    _ => "409 Conflict",
+                },
+                e.as_bytes().to_vec(),
+            ),
+        };
+        write!(
+            s,
+            "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        )?;
+        return s.write_all(&bytes);
     }
     if method != Some("GET") || !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) {
         return xml(&mut s, 400, "");
@@ -323,6 +405,22 @@ fn main() -> io::Result<()> {
         for line in BufReader::new(io::stdin()).lines().map_while(Result::ok) {
             if line == "quit" {
                 break;
+            }
+            if let Some((kind, rest)) = line.split_once(' ')
+                && matches!(
+                    kind,
+                    "grant-source" | "grant-destination" | "grant-move-source"
+                )
+                && let Some((session, path)) = rest.split_once(' ')
+            {
+                let ok = control
+                    .lock()
+                    .unwrap()
+                    .launches
+                    .transfers(session, None)
+                    .is_some_and(|t| t.lock().unwrap().grant(kind, Path::new(path)).is_ok());
+                println!("transfer-grant {ok}");
+                continue;
             }
             if let Some(args) = line.strip_prefix("pin ") {
                 if let Some((id, pin)) = args.split_once(' ')
