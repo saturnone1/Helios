@@ -51,7 +51,8 @@ def window():
         ptr,
         integer,
     )(d, w, atom, 6, 32, 0, C.byref(pid), 1)
-    fn("XSelectInput", integer, ptr, wid, C.c_long)(d, w, 1 | 4)
+    observed = os.getenv("SUNSHINE_TEST_XEVENTS")
+    fn("XSelectInput", integer, ptr, wid, C.c_long)(d, w, 79 if observed else 5)
     fn("XMapWindow", integer, ptr, wid)(d, w)
     bg = fn("XSetWindowBackground", integer, ptr, wid, ulong)
     clear = fn("XClearWindow", integer, ptr, wid)
@@ -67,7 +68,10 @@ def window():
         while pending(d):
             event(d, C.byref(buf))
             kind = C.cast(buf, C.POINTER(integer))[0]
-            if kind in (2, 4):
+            if observed and kind in (2, 3, 4, 5, 6):
+                with open(observed, "a") as out:
+                    out.write(f"{kind}\n")
+            elif kind in (2, 4):
                 print(kind, flush=True)
         time.sleep(0.033)
 
@@ -191,6 +195,7 @@ def fixture(root, output):
         if str(output) == "serve":
             env.update(
                 SUNSHINE_SSH_FIXTURE="1",
+                SUNSHINE_TEST_XEVENTS=str(work / "selected-events"),
                 SUNSHINE_CAPTURE_SINK="owned",
                 SUNSHINE_CAPTURE_DISPLAY=":172",
                 SUNSHINE_FFMPEG=str(media / "bin/ffmpeg"),
@@ -207,6 +212,12 @@ def fixture(root, output):
                 ]
             )
             assert server.wait(timeout=120) == 0
+            events = work / "selected-events"
+            if events.exists():
+                print(
+                    "Selected X events " + ",".join(events.read_text().splitlines()),
+                    flush=True,
+                )
             return
         with output.open("xb") as out:
             run(
