@@ -1,0 +1,178 @@
+//! Platform selection for a locally launched fixture; never accept a wire-supplied target.
+use std::io;
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub pid: u32,
+    pub window: usize,
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(isize, isize) -> i32,
+            param: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetClientRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    impl Target {
+        /// Select the visible top-level window created by the launched process.
+        pub fn resolve(pid: u32) -> io::Result<Self> {
+            unsafe extern "system" fn visit(window: isize, ctx: isize) -> i32 {
+                // SAFETY: EnumWindows calls synchronously while target is alive.
+                let target = unsafe { &mut *(ctx as *mut Target) };
+                let mut owner = 0;
+                unsafe {
+                    GetWindowThreadProcessId(window, &mut owner);
+                }
+                if owner == target.pid && unsafe { IsWindowVisible(window) } != 0 {
+                    target.window = window as usize;
+                    0
+                } else {
+                    1
+                }
+            }
+            let mut t = Self { pid, window: 0 };
+            unsafe {
+                EnumWindows(visit, &mut t as *mut Self as isize);
+            }
+            if t.window == 0 {
+                return Err(io::Error::other("application window unavailable"));
+            }
+            Ok(t)
+        }
+        /// Deliver supported key/button transitions to this window after rechecking ownership.
+        pub fn deliver(self, event: Input) -> io::Result<()> {
+            let mut owner = 0;
+            unsafe {
+                GetWindowThreadProcessId(self.window as isize, &mut owner);
+            }
+            if owner != self.pid {
+                return Err(io::Error::other("target owner changed"));
+            }
+            let (msg, key, data) = match event {
+                Input::Key(k, pressed) => (
+                    if pressed { 0x100 } else { 0x101 },
+                    usize::from(k),
+                    if pressed { 1 } else { 0xc0000001u32 as isize },
+                ),
+                Input::Position(x, y, w, h) => {
+                    let mut rect = [0; 4];
+                    if unsafe { GetClientRect(self.window as isize, &mut rect) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let scale = |v: u16, range: u16, size: i32| {
+                        i64::from(v) * i64::from(size.saturating_sub(1).max(0))
+                            / i64::from(range.max(1))
+                    };
+                    (
+                        0x200,
+                        0,
+                        ((scale(y, h, rect[3]) << 16) | scale(x, w, rect[2])) as isize,
+                    )
+                }
+                Input::Button(1, pressed) => (
+                    if pressed { 0x201 } else { 0x202 },
+                    usize::from(pressed),
+                    65537,
+                ),
+                Input::Button(_, _) => return Err(io::Error::other("unsupported button")),
+            };
+            if unsafe { PostMessageW(self.window as isize, msg, key, data) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+}
+/// Restricted application-level key and button events.
+pub enum Input {
+    Key(u8, bool),
+    Button(u8, bool),
+    Position(u16, u16, u16, u16),
+}
+
+#[cfg(not(windows))]
+impl Target {
+    /// Match a launched process's window on the explicit private X display.
+    pub fn resolve(pid: u32) -> io::Result<Self> {
+        use std::process::Command;
+        let display = std::env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?;
+        let xdotool =
+            std::env::var_os("SUNSHINE_XDOTOOL").ok_or(io::Error::other("missing xdotool"))?;
+        if display
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_none()
+        {
+            return Err(io::Error::other("invalid private display"));
+        }
+        let out = Command::new(xdotool)
+            .env("DISPLAY", display)
+            .args(["search", "--onlyvisible", "--pid", &pid.to_string()])
+            .output()?;
+        let window = std::str::from_utf8(&out.stdout)
+            .ok()
+            .and_then(|s| s.lines().next())
+            .and_then(|s| s.parse().ok())
+            .ok_or(io::Error::other("application window unavailable"))?;
+        Ok(Self { pid, window })
+    }
+    /// Send the transition directly to the PID-selected private X window.
+    pub fn deliver(self, event: Input) -> io::Result<()> {
+        if Self::resolve(self.pid)?.window != self.window {
+            return Err(io::Error::other("target changed"));
+        }
+        if let Input::Position(x, y, w, h) = event {
+            let status = std::process::Command::new(
+                std::env::var_os("SUNSHINE_XDOTOOL").ok_or(io::Error::other("missing xdotool"))?,
+            )
+            .env(
+                "DISPLAY",
+                std::env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?,
+            )
+            .args([
+                "mousemove",
+                "--window",
+                &self.window.to_string(),
+                &(u32::from(x) * 319 / u32::from(w)).to_string(),
+                &(u32::from(y) * 179 / u32::from(h)).to_string(),
+            ])
+            .status()?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("target motion failed"))
+            };
+        }
+        let (cmd, key) = match event {
+            Input::Key(key @ (b'A'..=b'Z' | b'0'..=b'9'), down) => (
+                if down { "keydown" } else { "keyup" },
+                (key.to_ascii_lowercase() as char).to_string(),
+            ),
+            Input::Button(button @ 1..=3, down) => (
+                if down { "mousedown" } else { "mouseup" },
+                button.to_string(),
+            ),
+            _ => return Err(io::Error::other("unsupported input")),
+        };
+        let status = std::process::Command::new(
+            std::env::var_os("SUNSHINE_XDOTOOL").ok_or(io::Error::other("missing xdotool"))?,
+        )
+        .env(
+            "DISPLAY",
+            std::env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?,
+        )
+        .args([cmd, "--window", &self.window.to_string(), &key])
+        .status()?;
+        if !status.success() {
+            return Err(io::Error::other("window delivery failed"));
+        }
+        Ok(())
+    }
+}

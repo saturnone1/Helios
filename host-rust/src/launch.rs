@@ -1,0 +1,253 @@
+//! Locally configured application launches and per-launch encrypted RTSP handshakes.
+use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+use std::{
+    collections::HashSet,
+    io,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+/// An uncompleted setup owns its process for a bounded interval.
+struct Session {
+    owner: [u8; 32],
+    key: [u8; 16],
+    child: Child,
+    streams: crate::streaming::Streams,
+    keyid: u32,
+    expires: Instant,
+    received: Option<u32>,
+    sent: u32,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+/// Only the local operator selects an executable and its arguments.
+#[derive(Default)]
+pub struct Launches {
+    pub command: Vec<String>,
+    sessions: Vec<Session>,
+    used: HashSet<[u8; 32]>,
+}
+impl Launches {
+    /// Release expired reservations and exited children.
+    pub fn reap(&mut self) {
+        self.sessions.retain_mut(|s| {
+            (s.streams.playing() || s.expires > Instant::now())
+                && !s.streams.finished()
+                && matches!(s.child.try_wait(), Ok(None))
+        });
+    }
+    /// End only sessions owned by this mutually authenticated client.
+    pub fn cancel(&mut self, owner: [u8; 32]) {
+        self.sessions.retain(|s| s.owner != owner);
+    }
+    /// Start the configured target and reserve a fresh traffic key for encrypted RTSP.
+    pub fn start(
+        &mut self,
+        encoded: &str,
+        owner: [u8; 32],
+        keyid: u32,
+        route: (std::net::IpAddr, std::net::IpAddr),
+    ) -> io::Result<()> {
+        let key: [u8; 16] = hex::decode(encoded)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or(io::Error::other("invalid key"))?;
+        let fingerprint = openssl::sha::sha256(&key);
+        self.reap();
+        if self.sessions.len() >= 4 || self.used.len() >= 65536 || self.used.contains(&fingerprint)
+        {
+            return Err(io::Error::other("reservation unavailable"));
+        }
+        let (program, args) = self
+            .command
+            .split_first()
+            .ok_or(io::Error::other("no configured target"))?;
+        let streams = crate::streaming::Streams::new(route)?;
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.used.insert(fingerprint);
+        self.sessions.push(Session {
+            owner,
+            streams,
+            keyid,
+            key,
+            child,
+            expires: Instant::now() + Duration::from_secs(30),
+            received: None,
+            sent: 0,
+        });
+        Ok(())
+    }
+    /// Authenticate a record before dispatch and never share counters across reservations.
+    pub fn reply(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        if data.len() < 24 {
+            return None;
+        }
+        let count = u32::from_be_bytes(data[4..8].try_into().ok()?);
+        for s in &mut self.sessions {
+            if s.expires <= Instant::now() || s.received.is_some_and(|old| count <= old) {
+                continue;
+            }
+            let Ok(plain) = decrypt_aead(
+                Cipher::aes_128_gcm(),
+                &s.key,
+                Some(&iv(count, b'C')),
+                &[],
+                &data[24..],
+                &data[8..24],
+            ) else {
+                continue;
+            };
+            s.received = Some(count);
+            let request = std::str::from_utf8(&plain).ok()?;
+            let (head, sdp) = request.split_once("\r\n\r\n")?;
+            let mut lines = head.split("\r\n");
+            let mut line = lines.next()?.split_ascii_whitespace();
+            let method = line.next()?;
+            let target = line.next()?;
+            if line.next() != Some("RTSP/1.0") {
+                return None;
+            }
+            let seq = lines.find_map(|h| {
+                let (k, v) = h.split_once(':')?;
+                k.eq_ignore_ascii_case("cseq")
+                    .then(|| v.trim().parse::<u32>().ok())
+                    .flatten()
+            })?;
+            let session = head
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("session"))
+                .map(|(_, v)| v.trim());
+            let mut extra = String::new();
+            let (status, body) = match method {
+                "SETUP" => match s.streams.setup(target, session) {
+                    Ok(headers) => {
+                        extra = headers;
+                        ("200 OK", "")
+                    }
+                    Err(_) => ("400 Bad Request", ""),
+                },
+                "ANNOUNCE" => {
+                    if s.streams.announce(session, sdp).is_ok() {
+                        ("200 OK", "")
+                    } else {
+                        ("400 Bad Request", "")
+                    }
+                }
+                "PLAY" => {
+                    if s.streams
+                        .play(session, s.child.id(), s.key, s.keyid)
+                        .is_ok()
+                    {
+                        ("200 OK", "")
+                    } else {
+                        ("503 Service Unavailable", "")
+                    }
+                }
+                "OPTIONS" => ("200 OK", ""),
+                "DESCRIBE" => (
+                    "200 OK",
+                    "v=0\r\na=x-ss-general.featureFlags:0\r\na=x-ss-general.encryptionSupported:7\r\na=x-ss-general.encryptionRequested:7\r\na=fmtp:97 surround-params=21101\r\n",
+                ),
+                _ => ("501 Not Implemented", ""),
+            };
+            let route = match method {
+                "OPTIONS" | "DESCRIBE" | "SETUP" | "ANNOUNCE" | "PLAY" => method,
+                _ => "other",
+            };
+            println!("rtsp {route} {status}");
+            let reply = format!(
+                "RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            s.sent = s.sent.checked_add(1)?;
+            return encrypt_record(&s.key, s.sent, b'H', reply.as_bytes());
+        }
+        None
+    }
+}
+/// Moonlight places the little-endian counter first and the message domain last.
+fn iv(counter: u32, origin: u8) -> [u8; 12] {
+    let mut iv = [0; 12];
+    iv[..4].copy_from_slice(&counter.to_le_bytes());
+    iv[10] = origin;
+    iv[11] = b'R';
+    iv
+}
+/// Encode a length-marked record with its GCM tag preceding the ciphertext.
+fn encrypt_record(key: &[u8; 16], count: u32, origin: u8, plain: &[u8]) -> Option<Vec<u8>> {
+    let mut tag = [0; 16];
+    let payload = encrypt_aead(
+        Cipher::aes_128_gcm(),
+        key,
+        Some(&iv(count, origin)),
+        &[],
+        plain,
+        &mut tag,
+    )
+    .ok()?;
+    let mut out = ((payload.len() as u32) | 0x80000000).to_be_bytes().to_vec();
+    out.extend(count.to_be_bytes());
+    out.extend(tag);
+    out.extend(payload);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Verify routing by key, rejection of forgery and replay, and direction-specific reply decryption.
+    #[test]
+    fn encrypted_exchange() {
+        let mut launches = Launches {
+            command: vec![
+                std::env::current_exe().unwrap().to_str().unwrap().into(),
+                "--list".into(),
+            ],
+            ..Default::default()
+        };
+        let key = [3; 16];
+        let route = (
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::Ipv4Addr::LOCALHOST.into(),
+        );
+        launches
+            .start(&hex::encode(key), [1; 32], 0, route)
+            .unwrap();
+        let request =
+            encrypt_record(&key, 1, b'C', b"OPTIONS * RTSP/1.0\r\nCSeq: 9\r\n\r\n").unwrap();
+        let mut bad = request.clone();
+        bad[8] ^= 1;
+        assert!(launches.reply(&bad).is_none());
+        let reply = launches.reply(&request).unwrap();
+        let plain = decrypt_aead(
+            Cipher::aes_128_gcm(),
+            &key,
+            Some(&iv(1, b'H')),
+            &[],
+            &reply[24..],
+            &reply[8..24],
+        )
+        .unwrap();
+        assert!(plain.starts_with(b"RTSP/1.0 200 OK\r\nCSeq: 9"));
+        assert!(launches.reply(&request).is_none());
+        launches.cancel([2; 32]);
+        assert_eq!(launches.sessions.len(), 1);
+        launches.cancel([1; 32]);
+        assert!(launches.sessions.is_empty());
+        assert!(
+            launches
+                .start(&hex::encode(key), [1; 32], 0, route)
+                .is_err()
+        );
+    }
+}

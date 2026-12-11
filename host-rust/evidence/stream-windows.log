@@ -1,0 +1,4 @@
+Client exit 0
+Complete H264 frames 145, decoded stereo PCM frames 237360
+Decoded video frames=145, distinct=105, stereo PCM frames=237360, PCM peak=0
+Owned capture window resized to 480x270 during stream

@@ -1,0 +1,5 @@
+Reloaded app list one 0
+Reloaded app list two 0
+process-audio.exe loss: sibling completed 146 frames and 237360 stereo samples; affected video stopped at 54035 bytes. Time to first client H.264 write 522 ms.
+ffmpeg.exe loss: sibling completed 146 frames and 237360 stereo samples; affected video stopped at 50107 bytes. Time to first client H.264 write 427 ms.
+Forced host exit reaped 4 descendants; original trust reopened and restarted capture delivered 146 frames.

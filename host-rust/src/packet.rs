@@ -1,0 +1,262 @@
+//! GameStream encrypted audio and H.264 datagrams for an authenticated launch.
+use openssl::symm::{Cipher, encrypt, encrypt_aead};
+use std::io;
+
+/// Per-session counters are private to one traffic key and wire direction.
+#[derive(Default)]
+pub struct Counters {
+    audio: u16,
+    video: u32,
+    frame: u32,
+    nonce: u64,
+    audio_count: u32,
+    dropped: u64,
+}
+impl Counters {
+    /// Advance the stream after a congested datagram so stale media cannot accumulate.
+    fn sent(&mut self, result: io::Result<usize>) -> io::Result<()> {
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.dropped += 1;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Send one Opus packet with the sequence-dependent CBC IV.
+    pub fn audio(
+        &mut self,
+        mut send: impl FnMut(&[u8]) -> io::Result<usize>,
+        key: &[u8; 16],
+        keyid: u32,
+        duration_ms: u32,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        if self.audio_count >= 65536 {
+            return Err(io::Error::other("audio key exhausted"));
+        }
+        let mut iv = [0; 16];
+        iv[..4].copy_from_slice(&keyid.wrapping_add(self.audio as u32).to_be_bytes());
+        let data = encrypt(Cipher::aes_128_cbc(), key, Some(&iv), payload)?;
+        let mut pkt = vec![0; 12];
+        pkt[0] = 0x80;
+        pkt[1] = 97;
+        pkt[2..4].copy_from_slice(&self.audio.to_be_bytes());
+        pkt[4..8].copy_from_slice(&(self.audio_count * duration_ms).to_be_bytes());
+        pkt.extend(data);
+        self.sent(send(&pkt))?;
+        self.audio = self.audio.wrapping_add(1);
+        self.audio_count += 1;
+        Ok(())
+    }
+    /// Fragment one Annex B access unit using the negotiated packet size and encrypt each shard.
+    pub fn video(
+        &mut self,
+        mut send: impl FnMut(&[u8]) -> io::Result<usize>,
+        key: &[u8; 16],
+        size: usize,
+        ts: u32,
+        idr: bool,
+        unit: &[u8],
+    ) -> io::Result<()> {
+        let width = size
+            .checked_sub(16)
+            .filter(|v| (240..=1400).contains(v))
+            .ok_or(io::Error::other("packet size"))?;
+        let length = unit.len() + 8;
+        let count = length.div_ceil(width);
+        if count > 4 * 255 {
+            return Err(io::Error::other("access unit exceeds four FEC blocks"));
+        }
+        let mut header = [0u8; 8];
+        header[0] = 1;
+        header[3] = if idr { 2 } else { 1 };
+        header[4..6].copy_from_slice(&(((length - 1) % width + 1) as u16).to_le_bytes());
+        let content = [header.as_slice(), unit].concat();
+        self.frame = self
+            .frame
+            .checked_add(1)
+            .ok_or(io::Error::other("frame counter exhausted"))?;
+        for (index, chunk) in content.chunks(width).enumerate() {
+            let mut pkt = vec![0; 32 + width];
+            pkt[0] = 0x90;
+            pkt[2..4].copy_from_slice(&(self.video as u16).to_be_bytes());
+            pkt[4..8].copy_from_slice(&ts.to_be_bytes());
+            pkt[16..20].copy_from_slice(&(self.video << 8).to_le_bytes());
+            pkt[20..24].copy_from_slice(&self.frame.to_le_bytes());
+            let block = index / 255;
+            let within = index % 255;
+            let shards = (count - block * 255).min(255);
+            pkt[24] =
+                1 | if within == 0 { 4 } else { 0 } | if within + 1 == shards { 2 } else { 0 };
+            pkt[27] = ((block as u8) << 4) | ((((count - 1) / 255) as u8) << 6);
+            pkt[26] = 0x10;
+            pkt[28..32].copy_from_slice(
+                &(((within as u32) << 12) | ((shards as u32) << 22)).to_le_bytes(),
+            );
+            pkt[32..32 + chunk.len()].copy_from_slice(chunk);
+            let mut iv = [0u8; 12];
+            iv[..8].copy_from_slice(&self.nonce.to_le_bytes());
+            iv[11] = b'V';
+            self.nonce = self
+                .nonce
+                .checked_add(1)
+                .ok_or(io::Error::other("nonce exhausted"))?;
+            let mut tag = [0; 16];
+            let cipher = encrypt_aead(Cipher::aes_128_gcm(), key, Some(&iv), &[], &pkt, &mut tag)?;
+            self.sent(send(
+                &[iv.as_slice(), &self.frame.to_le_bytes(), &tag, &cipher].concat(),
+            ))?;
+            self.video = self.video.wrapping_add(1);
+        }
+        Ok(())
+    }
+}
+
+/// Reassemble FFmpeg's loopback RTP sender into one bounded Annex B access unit.
+#[derive(Default)]
+pub struct H264 {
+    unit: Vec<u8>,
+    next: Option<u16>,
+    timestamp: Option<u32>,
+    idr: bool,
+    broken: bool,
+}
+impl H264 {
+    /// Discard incomplete access units after local packet loss.
+    pub fn push(&mut self, p: &[u8]) -> Option<(u32, bool, Vec<u8>)> {
+        if p.len() <= 12 || p[0] != 0x80 {
+            return None;
+        }
+        let ts = u32::from_be_bytes(p[4..8].try_into().ok()?);
+        let seq = u16::from_be_bytes(p[2..4].try_into().ok()?);
+        if self.timestamp != Some(ts) {
+            self.timestamp = Some(ts);
+            self.unit.clear();
+            self.idr = false;
+            self.broken = false;
+        }
+        if self.next.is_some_and(|s| s != seq) {
+            self.broken = true;
+        }
+        self.next = Some(seq.wrapping_add(1));
+        let data = &p[12..];
+        match data[0] & 31 {
+            1..=23 => self.nal(data),
+            24 => {
+                let mut rest = &data[1..];
+                while !rest.is_empty() {
+                    let n = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+                    let nal = rest.get(2..2 + n)?;
+                    if nal.is_empty() {
+                        return None;
+                    }
+                    self.nal(nal);
+                    rest = &rest[n + 2..];
+                }
+            }
+            28 if data.len() >= 3 => {
+                if data[1] & 0x80 != 0 {
+                    self.nal(&[(data[0] & 0xe0) | (data[1] & 31)]);
+                }
+                self.unit.extend(&data[2..]);
+            }
+            _ => self.broken = true,
+        }
+        if self.unit.len() > 2 * 1024 * 1024 {
+            self.broken = true;
+            self.unit.clear();
+        }
+        if !self.broken && p[1] & 0x80 != 0 {
+            Some((ts, self.idr, std::mem::take(&mut self.unit)))
+        } else {
+            None
+        }
+    }
+    fn nal(&mut self, data: &[u8]) {
+        self.unit.extend([0, 0, 0, 1]);
+        self.idr |= data[0] & 31 == 5;
+        self.unit.extend(data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn congestion_drops_media_and_advances_crypto_counters() {
+        let key = [9; 16];
+        let mut state = Counters::default();
+        let busy = |_: &[u8]| Err(io::ErrorKind::WouldBlock.into());
+        state.audio(busy, &key, 8, 10, &[1]).unwrap();
+        state
+            .audio(
+                |p| {
+                    assert_eq!(&p[2..8], &[0, 1, 0, 0, 0, 10]);
+                    let mut iv = [0; 16];
+                    iv[3] = 9;
+                    assert_eq!(
+                        openssl::symm::decrypt(Cipher::aes_128_cbc(), &key, Some(&iv), &p[12..])
+                            .unwrap(),
+                        [2]
+                    );
+                    Ok(p.len())
+                },
+                &key,
+                8,
+                10,
+                &[2],
+            )
+            .unwrap();
+        state.video(busy, &key, 256, 0, false, &[3]).unwrap();
+        let mut index = 0;
+        state
+            .video(
+                |p| {
+                    assert_eq!(u64::from_le_bytes(p[..8].try_into().unwrap()), index + 1);
+                    let plain = openssl::symm::decrypt_aead(
+                        Cipher::aes_128_gcm(),
+                        &key,
+                        Some(&p[..12]),
+                        &[],
+                        &p[32..],
+                        &p[16..32],
+                    )
+                    .unwrap();
+                    assert_eq!(plain[27], if index < 255 { 0x40 } else { 0x50 });
+                    index += 1;
+                    Ok(p.len())
+                },
+                &key,
+                256,
+                90,
+                true,
+                &vec![4; 255 * 240],
+            )
+            .unwrap();
+        assert_eq!(index, 256);
+        assert_eq!(state.dropped, 2);
+    }
+
+    #[test]
+    fn incomplete_access_unit_is_discarded_and_next_frame_recovers() {
+        let mut h = H264::default();
+        let mut p = vec![0x80, 96, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0x7c, 0x85, 2];
+        assert!(h.push(&p).is_none());
+        p[3] = 3;
+        p[1] |= 0x80;
+        p[13] = 0x45;
+        assert!(h.push(&p).is_none());
+        p[3] = 4;
+        p[7] = 4;
+        p.truncate(12);
+        p.extend([24, 0, 2, 0x65, 1, 0, 1, 0x61]);
+        assert_eq!(
+            h.push(&p),
+            Some((4, true, vec![0, 0, 0, 1, 0x65, 1, 0, 0, 0, 1, 0x61]))
+        );
+    }
+}

@@ -1,6 +1,12 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
+mod launch;
+#[cfg(windows)]
+mod lifetime;
+mod packet;
 mod pairing;
 mod profile;
+mod streaming;
+mod target;
 use pairing::Pairing;
 use std::{
     collections::BTreeMap,
@@ -27,6 +33,7 @@ struct State {
     next: u64,
     pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>)>,
     stopping: bool,
+    launches: launch::Launches,
 }
 impl State {
     /// Reserve a unique pending request until its deadline.
@@ -67,6 +74,7 @@ fn xml(s: &mut impl Write, code: u16, body: &str) -> io::Result<()> {
 enum Transport {
     Http,
     Tls,
+    Authenticated([u8; 32]),
     Rtsp,
 }
 /// Parse one bounded request then close the transport.
@@ -84,7 +92,9 @@ fn serve(
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut buf = Vec::new();
     let mut chunk = [0; 1024];
-    while !buf.ends_with(b"\r\n\r\n") {
+    while !buf.ends_with(b"\r\n\r\n")
+        || (matches!(transport, Transport::Rtsp) && buf.first().is_some_and(|b: &u8| b & 0x80 != 0))
+    {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || buf.len() >= 32768 {
             return Ok(());
@@ -95,6 +105,24 @@ fn serve(
             return Ok(());
         }
         buf.extend_from_slice(&chunk[..n]);
+        if matches!(transport, Transport::Rtsp) && buf[0] & 0x80 != 0 {
+            if buf.len() < 4 {
+                continue;
+            }
+            let expected =
+                (u32::from_be_bytes(buf[..4].try_into().unwrap()) & 0x7fff_ffff) as usize;
+            if expected == 0 || expected > 32000 || buf.len() > expected + 24 {
+                return Ok(());
+            }
+            if buf.len() == expected + 24 {
+                let response = state.lock().unwrap().launches.reply(&buf);
+                if let Some(bytes) = response {
+                    s.write_all(&bytes)?;
+                }
+                return Ok(());
+            }
+            continue;
+        }
     }
     let Ok(headers) = std::str::from_utf8(&buf) else {
         return Ok(());
@@ -133,11 +161,53 @@ fn serve(
         .filter_map(|arg| arg.split_once('='))
         .collect();
     let value = |key: &str| args.get(key).copied().unwrap_or("");
-    let protected = matches!(transport, Transport::Tls);
+    let owner = if let Transport::Authenticated(id) = transport {
+        Some(id)
+    } else {
+        None
+    };
+    let protected = owner.is_some();
+    let local = socket.local_addr()?.ip();
     match path {
         "/pair" if protected && value("phrase") == "pairchallenge" => {
             println!("authenticated pairchallenge");
             xml(&mut s, 200, "<paired>1</paired>")
+        }
+        "/cancel" if let Some(owner) = owner => {
+            state.lock().unwrap().launches.cancel(owner);
+            xml(&mut s, 200, "<cancel>1</cancel>")
+        }
+        "/launch" if let Some(owner) = owner => {
+            let valid = value("appid") == "1"
+                && value("corever").parse::<u32>().is_ok_and(|v| v >= 1)
+                && value("rikeyid")
+                    .parse::<i64>()
+                    .is_ok_and(|n| (-2147483648..=4294967295).contains(&n));
+            let started = valid
+                && state
+                    .lock()
+                    .unwrap()
+                    .launches
+                    .start(
+                        value("rikey"),
+                        owner,
+                        value("rikeyid").parse::<i64>().unwrap_or_default() as u32,
+                        (local, socket.peer_addr()?.ip()),
+                    )
+                    .is_ok();
+            println!("launch {}", if started { 200 } else { 503 });
+            if started {
+                xml(
+                    &mut s,
+                    200,
+                    &format!(
+                        "<gamesession>1</gamesession><sessionUrl0>rtspenc://{local}:{}</sessionUrl0>",
+                        base + 21
+                    ),
+                )
+            } else {
+                xml(&mut s, 503, "<gamesession>0</gamesession>")
+            }
         }
         "/applist" if protected => xml(
             &mut s,
@@ -150,7 +220,7 @@ fn serve(
                 &mut s,
                 200,
                 &format!(
-                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort><LocalIP>127.0.0.1</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>0</MaxLumaPixelsHEVC><ServerCodecModeSupport>0</ServerCodecModeSupport>",
+                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort><LocalIP>{local}</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>0</MaxLumaPixelsHEVC><ServerCodecModeSupport>1</ServerCodecModeSupport>",
                     base - 5,
                     u8::from(protected)
                 ),
@@ -207,9 +277,13 @@ fn serve(
 }
 /// Start both listeners before admitting traffic. EOF drains the sandbox.
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    lifetime::own_process_tree()?;
     let args: Vec<_> = env::args().collect();
-    if args.len() != 3 {
-        return Err(io::Error::other("usage: sunshine-host SANDBOX BASE_PORT"));
+    if args.len() < 3 {
+        return Err(io::Error::other(
+            "usage: sunshine-host SANDBOX BASE_PORT [PROGRAM ARG ...]",
+        ));
     }
     let port = args[2]
         .parse::<u16>()
@@ -217,14 +291,33 @@ fn main() -> io::Result<()> {
         .filter(|p| (1029..=65514).contains(p))
         .ok_or(io::Error::other("invalid base port"))?;
     let (_lock, id, hostname) = profile::open(Path::new(&args[1]))?;
-    let http = TcpListener::bind(("127.0.0.1", port))?;
-    let rtsp = TcpListener::bind(("127.0.0.1", port + 21))?;
+    let (bind, peer) = match env::var_os("SUNSHINE_SSH_FIXTURE") {
+        None => (std::net::Ipv4Addr::LOCALHOST, std::net::Ipv4Addr::LOCALHOST),
+        Some(mode) if mode == "1" => {
+            let connection = env::var("SSH_CONNECTION").map_err(io::Error::other)?;
+            let fields = connection.split_whitespace().collect::<Vec<_>>();
+            let [remote, _, local, _] = fields.as_slice() else {
+                return Err(io::Error::other("invalid SSH connection"));
+            };
+            let parse = |s: &str| {
+                s.parse::<std::net::Ipv4Addr>()
+                    .ok()
+                    .filter(|ip| ip.is_private())
+                    .ok_or(io::Error::other("expected private SSH fixture endpoints"))
+            };
+            (parse(local)?, parse(remote)?)
+        }
+        _ => return Err(io::Error::other("invalid fixture configuration")),
+    };
+    let http = TcpListener::bind((bind, port))?;
+    let rtsp = TcpListener::bind((bind, port + 21))?;
     let pairing = Arc::new(Mutex::new(Pairing::open(Path::new(&args[1]))?));
-    let tls = TcpListener::bind(("127.0.0.1", port - 5))?;
+    let tls = TcpListener::bind((bind, port - 5))?;
     for l in [&http, &rtsp, &tls] {
         l.set_nonblocking(true)?
     }
     let state = Arc::new(Mutex::new(State::default()));
+    state.lock().unwrap().launches.command = args[3..].to_vec();
     let control = state.clone();
     thread::spawn(move || {
         for line in BufReader::new(io::stdin()).lines().map_while(Result::ok) {
@@ -260,9 +353,10 @@ fn main() -> io::Result<()> {
         }
         control.lock().unwrap().stop();
     });
-    println!("ready 127.0.0.1:{port} rtsp {}", port + 21);
+    println!("ready {bind}:{port} rtsp {}", port + 21);
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stopping {
+        state.lock().unwrap().launches.reap();
         workers.retain(|w| !w.is_finished());
         for (l, transport) in [
             (&http, Transport::Http),
@@ -270,7 +364,7 @@ fn main() -> io::Result<()> {
             (&tls, Transport::Tls),
         ] {
             match l.accept() {
-                Ok((s, _)) if workers.len() < 16 => {
+                Ok((s, addr)) if addr.ip() == std::net::IpAddr::V4(peer) && workers.len() < 16 => {
                     let st = state.clone();
                     let id = id.clone();
                     let hostname = hostname.clone();
@@ -286,17 +380,17 @@ fn main() -> io::Result<()> {
                                 let stream = acceptor
                                     .accept(s)
                                     .map_err(|_| io::Error::other("TLS handshake failed"))?;
-                                if !stream
+                                let cert = stream
                                     .ssl()
                                     .peer_certificate()
-                                    .is_some_and(|cert| pairing.lock().unwrap().trusted(&cert))
-                                {
+                                    .ok_or(io::Error::other("missing client certificate"))?;
+                                if !pairing.lock().unwrap().trusted(&cert) {
                                     return Ok(());
                                 }
                                 serve(
                                     stream,
                                     &raw,
-                                    transport,
+                                    Transport::Authenticated(openssl::sha::sha256(&cert.to_der()?)),
                                     port,
                                     (&id, &hostname),
                                     &st,

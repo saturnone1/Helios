@@ -1,5 +1,7 @@
 # Windows PIN and TLS interoperability
 
+This is the first pairing milestone. The current host and subsequent measurements are documented in [GameStream host verification](STREAMING.md).
+
 On 2026-12-11, the Rust host completed GameStream v7 PIN pairing with the Windows Moonlight binary whose SHA-256 is `c178c48f8979c50338fe1b5a4fcd1d3d199e812222e311436bc1c54eceef33c7`. The test used IPv4 loopback and disposable host and portable client directories on Windows 11 Pro build 26200. The release host SHA-256 is `08878e498835efce2c3712d0e179a763ee4c56c11d30999034ebeff2c93d1c6e`. It was built with Rust 1.100.1 for x86_64-pc-windows-gnu and links MSYS2 UCRT64 OpenSSL 3.6.5 through rust-openssl 0.10.82.
 
 The host accepts a private stdin command `pin REQUEST_ID FOUR_DIGITS` for a pending registration. The client proves both knowledge of the PIN-derived AES key and possession of its RSA private key. The host writes the client certificate after verifying that proof. A new TLS connection must present an enrolled certificate. The host profile contains a private key and belongs in a directory accessible only to the fixture operator.

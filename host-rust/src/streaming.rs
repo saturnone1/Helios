@@ -1,0 +1,558 @@
+//! Per-launch UDP endpoints, encrypted ENet control, and scoped capture workers.
+use crate::{
+    packet::{Counters, H264},
+    target::{Input, Target},
+};
+use openssl::{
+    rand::rand_bytes,
+    symm::{Cipher, decrypt_aead},
+};
+use rusty_enet::{Event, Host, HostSettings};
+use std::{
+    env, io,
+    net::{IpAddr, SocketAddr, UdpSocket},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+fn invalid() -> io::Error {
+    io::Error::other("invalid streaming negotiation")
+}
+/// The accepted modes bound device and encoder workload.
+#[derive(Clone, Copy)]
+struct Format {
+    width: u16,
+    height: u16,
+    fps: u16,
+    size: usize,
+    bitrate: u32,
+    audio_ms: u32,
+}
+
+impl Format {
+    fn parse(body: &str) -> Option<Self> {
+        let attr = |name: &str| {
+            body.lines()
+                .filter_map(|s| s.trim_end().strip_prefix("a=")?.split_once(':'))
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+        };
+        println!(
+            "announce channels={:?} packet_ms={:?} encryption={:?} control={:?} width={:?} height={:?} fps={:?} packet={:?} kbps={:?}",
+            attr("x-nv-audio.surround.numChannels"),
+            attr("x-nv-aqos.packetDuration"),
+            attr("x-ss-general.encryptionEnabled"),
+            attr("x-nv-general.useReliableUdp"),
+            attr("x-nv-video[0].clientViewportWd"),
+            attr("x-nv-video[0].clientViewportHt"),
+            attr("x-nv-video[0].maxFPS"),
+            attr("x-nv-video[0].packetSize"),
+            attr("x-nv-vqos[0].bw.maximumBitrateKbps")
+        );
+        let audio_ms = attr("x-nv-aqos.packetDuration")?;
+        if attr("x-nv-audio.surround.numChannels") != Some(2)
+            || !matches!(audio_ms, 5 | 10)
+            || attr("x-ss-general.encryptionEnabled") != Some(7)
+            || attr("x-nv-general.useReliableUdp") != Some(13)
+        {
+            return None;
+        }
+        let w = attr("x-nv-video[0].clientViewportWd")?;
+        let h = attr("x-nv-video[0].clientViewportHt")?;
+        let fps = attr("x-nv-video[0].maxFPS")?;
+        let size = attr("x-nv-video[0].packetSize")?;
+        let bitrate = attr("x-nv-vqos[0].bw.maximumBitrateKbps")?;
+        if w % 2 != 0
+            || h % 2 != 0
+            || !(160..=1920).contains(&w)
+            || !(90..=1080).contains(&h)
+            || !(1..=60).contains(&fps)
+            || !(256..=1416).contains(&size)
+            || !(100..=30000).contains(&bitrate)
+        {
+            return None;
+        }
+        Some(Self {
+            width: w as u16,
+            height: h as u16,
+            fps: fps as u16,
+            size: size as usize,
+            bitrate,
+            audio_ms,
+        })
+    }
+}
+/// Each handshake gets independent media sockets, control connect data and an opaque RTSP session.
+pub struct Streams {
+    ports: [UdpSocket; 3],
+    peer_ip: IpAddr,
+    token: String,
+    id: String,
+    connect: u32,
+    setup: [bool; 3],
+    format: Option<Format>,
+    worker: Option<thread::JoinHandle<io::Result<()>>>,
+    stop: Arc<AtomicBool>,
+}
+impl Streams {
+    pub fn new((ip, peer_ip): (IpAddr, IpAddr)) -> io::Result<Self> {
+        let mut random = [0; 20];
+        rand_bytes(&mut random)?;
+        let bind = || UdpSocket::bind((ip, 0));
+        Ok(Self {
+            ports: [bind()?, bind()?, bind()?],
+            peer_ip,
+            token: hex::encode(&random[..8]),
+            id: hex::encode(&random[8..16]),
+            connect: u32::from_le_bytes(random[16..].try_into().unwrap()),
+            setup: [false; 3],
+            format: None,
+            worker: None,
+            stop: Default::default(),
+        })
+    }
+    /// Return real bound ports and authentication data within the encrypted RTSP response.
+    pub fn setup(&mut self, target: &str, session: Option<&str>) -> io::Result<String> {
+        let stream = target
+            .strip_prefix("streamid=")
+            .and_then(|s| s.split('/').next())
+            .ok_or_else(invalid)?;
+        let i = match stream {
+            "audio" => 0,
+            "video" => 1,
+            "control" => 2,
+            _ => return Err(invalid()),
+        };
+        if (self.setup.iter().any(|v| *v) && session != Some(&self.id)) || self.worker.is_some() {
+            return Err(invalid());
+        }
+        self.setup[i] = true;
+        let auth = if i == 2 {
+            format!("X-SS-Connect-Data: {}", self.connect)
+        } else {
+            format!("X-SS-Ping-Payload: {}", self.token)
+        };
+        Ok(format!(
+            "Session: {};timeout=90\r\nTransport: server_port={}\r\n{auth}\r\n",
+            self.id,
+            self.ports[i].local_addr()?.port()
+        ))
+    }
+    pub fn announce(&mut self, session: Option<&str>, body: &str) -> io::Result<()> {
+        if session != Some(&self.id) || self.setup != [true; 3] || self.worker.is_some() {
+            return Err(invalid());
+        }
+        self.format = Some(Format::parse(body).ok_or_else(invalid)?);
+        Ok(())
+    }
+    /// Indicate whether a streaming worker currently owns the capture processes.
+    pub fn playing(&self) -> bool {
+        self.worker.is_some()
+    }
+    /// A stopped worker releases its launch reservation.
+    pub fn finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.is_finished())
+    }
+    /// Start the real capture pipelines before reporting PLAY success.
+    pub fn play(
+        &mut self,
+        session: Option<&str>,
+        pid: u32,
+        key: [u8; 16],
+        keyid: u32,
+    ) -> io::Result<()> {
+        if session != Some(&self.id) || self.worker.is_some() {
+            return Err(invalid());
+        }
+        let format = self.format.ok_or_else(invalid)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let target = loop {
+            match Target::resolve(pid) {
+                Ok(target) => break target,
+                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+                Err(e) => return Err(e),
+            }
+        };
+        let mut runtime = Runtime::new(self, format, target, key, keyid)?;
+        let stop = self.stop.clone();
+        self.worker = Some(thread::spawn(move || runtime.run(&stop)));
+        Ok(())
+    }
+}
+impl Drop for Streams {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+struct Children(Vec<Child>);
+impl Drop for Children {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+/// Bind internal RTP readers before starting FFmpeg. Local operator configuration selects capture devices.
+fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Result<Children> {
+    let ffmpeg =
+        env::var_os("SUNSHINE_FFMPEG").ok_or(io::Error::other("configure SUNSHINE_FFMPEG"))?;
+    let mut children = Children(vec![]);
+    let mut audio = Command::new(&ffmpeg);
+    let mut video = Command::new(&ffmpeg);
+    for cmd in [&mut audio, &mut video] {
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null());
+    }
+    let dims = format!("{}x{}", format.width, format.height);
+    #[cfg(windows)]
+    {
+        let helper = env::current_exe()?.with_file_name("process-audio.exe");
+        children.0.push(
+            Command::new(helper)
+                .args([&target.pid.to_string(), "stream"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        audio
+            .stdin(Stdio::from(children.0[0].stdout.take().unwrap()))
+            .args([
+                "-f",
+                "f32le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-probesize",
+                "32",
+                "-i",
+                "pipe:0",
+            ]);
+        let graph = format!(
+            "gfxcapture=hwnd={}:capture_cursor=0:display_border=1:max_framerate={}:width={}:height={}:resize_mode=scale,hwdownload,format=bgra,format=yuv420p",
+            target.window, format.fps, format.width, format.height
+        );
+        video.args([
+            "-init_hw_device",
+            "d3d11va=scope:0",
+            "-filter_hw_device",
+            "scope",
+            "-filter_complex_threads",
+            "1",
+            "-filter_complex",
+            &graph,
+        ]);
+    }
+    #[cfg(not(windows))]
+    {
+        let server = env::var("PULSE_SERVER").map_err(io::Error::other)?;
+        let display = env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?;
+        let sink = env::var("SUNSHINE_CAPTURE_SINK").map_err(io::Error::other)?;
+        if !server.starts_with("unix:/")
+            || sink.is_empty()
+            || !sink.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(invalid());
+        }
+        audio.args([
+            "-f",
+            "pulse",
+            "-probesize",
+            "32",
+            "-i",
+            &format!("{sink}.monitor"),
+        ]);
+        video.args([
+            "-f",
+            "x11grab",
+            "-draw_mouse",
+            "0",
+            "-window_id",
+            &target.window.to_string(),
+            "-framerate",
+            &format.fps.to_string(),
+            "-i",
+            &display,
+            "-vf",
+            &format!("scale={}:{}", format.width, format.height),
+        ]);
+    }
+    audio.args([
+        "-vn",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-c:a",
+        "libopus",
+        "-application",
+        "lowdelay",
+        "-frame_duration",
+        &format.audio_ms.to_string(),
+        "-b:a",
+        "96k",
+    ]);
+    let hardware = cfg!(windows)
+        && match env::var("SUNSHINE_VIDEO_ENCODER").as_deref() {
+            Ok("libx264") => false,
+            Ok("h264_amf") => true,
+            Err(env::VarError::NotPresent) => Command::new(&ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=size={dims}"),
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "h264_amf",
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?
+                .success(),
+            _ => return Err(invalid()),
+        };
+    let encoder = if hardware { "h264_amf" } else { "libx264" };
+    if !hardware {
+        video.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+    }
+    println!("encoder {encoder}");
+    video.args([
+        "-an",
+        "-s",
+        &dims,
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        encoder,
+        "-threads:v",
+        "2",
+        "-b:v",
+        &format!("{}k", format.bitrate),
+        "-bf",
+        "0",
+        "-g",
+        &format.fps.to_string(),
+    ]);
+    for (i, cmd) in [&mut audio, &mut video].into_iter().enumerate() {
+        // RTCP uses a separate discarded local port provided by the OS.
+        let to = format!(
+            "rtp://127.0.0.1:{}?pkt_size=1200",
+            inputs[i].local_addr()?.port()
+        );
+        cmd.args([
+            "-f",
+            "rtp",
+            "-rtpflags",
+            "skip_rtcp",
+            "-payload_type",
+            if i == 0 { "97" } else { "96" },
+            &to,
+        ]);
+        children.0.push(cmd.spawn()?);
+    }
+    Ok(children)
+}
+struct Runtime {
+    children: Children,
+    inputs: [UdpSocket; 2],
+    outputs: [UdpSocket; 2],
+    peers: [Option<SocketAddr>; 2],
+    peer_ip: IpAddr,
+    token: [u8; 16],
+    enet: Host<UdpSocket>,
+    connect: u32,
+    target: Target,
+    key: [u8; 16],
+    keyid: u32,
+    format: Format,
+    control_count: Option<u32>,
+}
+impl Runtime {
+    fn new(
+        s: &Streams,
+        format: Format,
+        target: Target,
+        key: [u8; 16],
+        keyid: u32,
+    ) -> io::Result<Self> {
+        let inputs = [
+            UdpSocket::bind(("127.0.0.1", 0))?,
+            UdpSocket::bind(("127.0.0.1", 0))?,
+        ];
+        let outputs = [s.ports[0].try_clone()?, s.ports[1].try_clone()?];
+        for sock in inputs.iter().chain(&outputs) {
+            sock.set_nonblocking(true)?;
+        }
+        let enet = Host::new(
+            s.ports[2].try_clone()?,
+            HostSettings {
+                peer_limit: 1,
+                channel_limit: 255,
+                ..Default::default()
+            },
+        )
+        .map_err(io::Error::other)?;
+        let children = producers(format, target, &inputs)?;
+        Ok(Self {
+            children,
+            inputs,
+            outputs,
+            peers: [None; 2],
+            peer_ip: s.peer_ip,
+            token: s.token.as_bytes().try_into().unwrap(),
+            enet,
+            connect: s.connect,
+            target,
+            key,
+            keyid,
+            format,
+            control_count: None,
+        })
+    }
+    fn run(&mut self, stop: &AtomicBool) -> io::Result<()> {
+        let mut counters = Counters::default();
+        let mut frame = H264::default();
+        let mut buf = [0u8; 2048];
+        let mut last = [Instant::now(); 2];
+        let mut connected = false;
+        let mut last_ping = [Instant::now(); 2];
+        while !stop.load(Ordering::Acquire) {
+            for child in &mut self.children.0 {
+                if child.try_wait()?.is_some() {
+                    return Err(io::Error::other("capture process stopped"));
+                }
+            }
+            if let Some(ev) = self.enet.service()? {
+                match ev {
+                    Event::Connect { peer, data } => {
+                        if data == self.connect
+                            && peer.address().is_some_and(|p| p.ip() == self.peer_ip)
+                        {
+                            connected = true;
+                        } else {
+                            peer.disconnect_now(0);
+                        }
+                    }
+                    Event::Disconnect { .. } if connected => return Ok(()),
+                    Event::Receive { packet, .. } if connected => {
+                        if let Some(event) =
+                            input(&self.key, &mut self.control_count, packet.data())
+                        {
+                            self.target.deliver(event)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for i in 0..2 {
+                if let Ok((20, addr)) = self.outputs[i].recv_from(&mut buf)
+                    && addr.ip() == self.peer_ip
+                    && buf[..16] == self.token
+                    && self.peers[i].is_none_or(|p| p == addr)
+                {
+                    self.peers[i] = Some(addr);
+                    last_ping[i] = Instant::now();
+                }
+                for _ in 0..32 {
+                    let n = match self.inputs[i].recv(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    };
+                    if n <= 12 || buf[0] != 0x80 {
+                        continue;
+                    }
+                    last[i] = Instant::now();
+                    let Some(dest) = self.peers[i] else { continue };
+                    let route = |p: &[u8]| self.outputs[i].send_to(p, dest);
+                    if i == 0 && buf[1] & 127 == 97 {
+                        counters.audio(
+                            route,
+                            &self.key,
+                            self.keyid,
+                            self.format.audio_ms,
+                            &buf[12..n],
+                        )?;
+                    }
+                    if i == 1
+                        && let Some((ts, idr, unit)) = frame.push(&buf[..n])
+                    {
+                        counters.video(route, &self.key, self.format.size, ts, idr, &unit)?;
+                    }
+                }
+                if last_ping[i].elapsed() > Duration::from_secs(10) {
+                    return Err(io::Error::other("media peer disconnected"));
+                }
+                if last[i].elapsed() > Duration::from_secs(7) {
+                    return Err(io::Error::other("capture stalled"));
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
+/// Authenticate and replay-check control records before parsing keyboard/button data.
+fn input(key: &[u8; 16], previous: &mut Option<u32>, data: &[u8]) -> Option<Input> {
+    if data.len() < 28
+        || data[..2] != [1, 0]
+        || usize::from(u16::from_le_bytes(data[2..4].try_into().ok()?)) + 4 != data.len()
+    {
+        return None;
+    }
+    let seq = u32::from_le_bytes(data[4..8].try_into().ok()?);
+    if previous.is_some_and(|n| seq <= n) {
+        return None;
+    }
+    let mut iv = [0; 12];
+    iv[..4].copy_from_slice(&seq.to_le_bytes());
+    iv[10..].copy_from_slice(b"CC");
+    let p = decrypt_aead(
+        Cipher::aes_128_gcm(),
+        key,
+        Some(&iv),
+        &[],
+        &data[24..],
+        &data[8..24],
+    )
+    .ok()?;
+    *previous = Some(seq);
+    if p.len() < 12
+        || p[..2] != [6, 2]
+        || u16::from_le_bytes(p[2..4].try_into().ok()?) as usize != p.len() - 4
+        || u32::from_be_bytes(p[4..8].try_into().ok()?) as usize != p.len() - 8
+    {
+        return None;
+    }
+    match u32::from_le_bytes(p[8..12].try_into().ok()?) {
+        k @ (3 | 4) if p.len() == 18 => Some(Input::Key(p[13], k == 3)),
+        5 if p.len() == 22 => {
+            let field = |i: usize| u16::from_be_bytes([p[i], p[i + 1]]);
+            let (x, y, w, h) = (field(12), field(14), field(18), field(20));
+            (w > 0 && h > 0 && x <= w && y <= h).then_some(Input::Position(x, y, w, h))
+        }
+        k @ (8 | 9) if p.len() == 13 => Some(Input::Button(p[12], k == 8)),
+        _ => None,
+    }
+}

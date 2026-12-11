@@ -108,6 +108,8 @@ impl Pairing {
         b.set_certificate(&self.cert)?;
         b.check_private_key()?;
         let mut store = openssl::x509::store::X509StoreBuilder::new()?;
+        // Trust individual enrolled leaves even when multiple clients share an issuer name.
+        store.set_flags(openssl::x509::verify::X509VerifyFlags::PARTIAL_CHAIN)?;
         for peer in &self.clients {
             store.add_cert(peer.clone())?;
         }

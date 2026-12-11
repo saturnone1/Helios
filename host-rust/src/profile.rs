@@ -5,36 +5,34 @@ use std::{
     path::Path,
 };
 
-/// Windows creates an opaque UUID for each new sandbox.
+/// Generate a random RFC 4122 version 4 identifier.
 fn uuid() -> io::Result<String> {
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn CoCreateGuid(guid: *mut [u32; 4]) -> i32;
-    }
-    let mut words = [0u32; 4];
-    // SAFETY: GUID is 16 bytes with 4-byte alignment. The output lives across the call.
-    if unsafe { CoCreateGuid(&mut words) } < 0 {
-        return Err(io::Error::other("UUID allocation failed"));
-    }
-    let bytes = words.map(u32::to_ne_bytes).concat();
+    let mut bytes = [0u8; 16];
+    openssl::rand::rand_bytes(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex::encode(bytes);
     Ok(format!(
-        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
-        words[0],
-        words[1] as u16,
-        words[1] >> 16,
-        bytes[8],
-        bytes[9],
-        bytes[10..]
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>()
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
     ))
 }
 
 /// Write and flush a sibling temporary file before replacing the destination.
 pub(crate) fn replace(path: &Path, data: &str) -> io::Result<()> {
     let tmp = path.with_extension(uuid()?);
-    let mut f = File::create_new(&tmp)?;
+    let mut options = File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&tmp)?;
     let result = (|| {
         f.write_all(data.as_bytes())?;
         f.sync_all()?;
@@ -112,14 +110,17 @@ mod tests {
         assert_eq!(open(&dir).unwrap().1, id);
         assert!(replace(&dir, "overwrite").is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
-        let dest = dir.join("host.id");
-        let mut p = fs::metadata(&dest).unwrap().permissions();
-        let original = p.clone();
-        p.set_readonly(true);
-        fs::set_permissions(&dest, p).unwrap();
-        assert!(replace(&dest, "bad").is_err());
-        assert_eq!(fs::read_to_string(&dest).unwrap(), id);
-        fs::set_permissions(dest, original).unwrap();
+        #[cfg(windows)]
+        {
+            let dest = dir.join("host.id");
+            let mut p = fs::metadata(&dest).unwrap().permissions();
+            let original = p.clone();
+            p.set_readonly(true);
+            fs::set_permissions(&dest, p).unwrap();
+            assert!(replace(&dest, "bad").is_err());
+            assert_eq!(fs::read_to_string(&dest).unwrap(), id);
+            fs::set_permissions(dest, original).unwrap();
+        }
         let name = dir.join("hostname");
         fs::write(&name, "invalid<tag>").unwrap();
         assert!(open(&dir).is_err());

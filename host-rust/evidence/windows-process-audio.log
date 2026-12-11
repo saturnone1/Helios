@@ -1,0 +1,5 @@
+renderer 6968 session 1
+capture helper 28668 session 1
+Capture PID 28668 target 6968, packets 200, silent flags 0, discontinuities 0, timestamp errors 0 96000 stereo frames, peak 0.0
+Render endpoint \uc2a4\ud53c\ucee4(High Definition Audio Device) state Active
+Tone session peak 0.0500, render clock 0 to 176696 at 384000 units per second
