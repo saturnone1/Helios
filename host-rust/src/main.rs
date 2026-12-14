@@ -3,6 +3,7 @@ mod admin;
 mod app_editor;
 mod capabilities;
 mod catalog;
+mod codec;
 mod events;
 #[cfg(windows)]
 mod frame_pacer;
@@ -10,6 +11,7 @@ mod granted;
 mod launch;
 #[cfg(windows)]
 mod lifetime;
+mod locale;
 mod managed_app;
 mod network;
 mod packet;
@@ -375,12 +377,15 @@ fn serve(
                 .external_ip
                 .map(|ip| format!("<ExternalIP>{ip}</ExternalIP>"))
                 .unwrap_or_default();
+            let support = state.lock().unwrap().launches.codecs;
+            let mask = support.mask();
+            let pixels = if support.hevc { 1920 * 1080 } else { 0 };
             println!("serverinfo");
             xml(
                 &mut s,
                 200,
                 &format!(
-                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort>{external}<LocalIP>{local}</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>0</MaxLumaPixelsHEVC><ServerCodecModeSupport>1</ServerCodecModeSupport>",
+                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort>{external}<LocalIP>{local}</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>{pixels}</MaxLumaPixelsHEVC><ServerCodecModeSupport>{mask}</ServerCodecModeSupport>",
                     base - 5,
                     u8::from(protected)
                 ),
@@ -541,6 +546,7 @@ fn run(
             catalog::Catalog::open_file(Path::new(&args[1]), &args[3..], &media.file_apps)?;
         let mut st = state.lock().unwrap();
         st.launches.catalog = catalog;
+        st.launches.codecs = codec::Support::probe(&media);
         st.launches.media = media;
     }
     if web {

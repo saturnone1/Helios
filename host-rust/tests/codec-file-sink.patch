@@ -1,0 +1,11 @@
+--- a/native-client/src/rtsp.rs
++++ b/native-client/src/rtsp.rs
+@@ -192 +192,7 @@
+-            _ => crate::stream_settings::StreamSettings::default().announce(),
++            _ => {
++                let codec = std::env::var("SUN105_FILE_CODEC")
++                    .ok()
++                    .and_then(|value| value.parse::<u8>().ok())
++                    .unwrap_or(0);
++                crate::stream_settings::StreamSettings::default().announce_for(codec)
++            }

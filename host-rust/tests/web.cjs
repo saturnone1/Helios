@@ -229,6 +229,43 @@ async function verifyCadence(exe) {
       await page.waitForTimeout(650);
       await login();
     };
+    await page.locator("#locale").selectOption("ko");
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page.waitForTimeout(650);
+    await page.goto(address + "/login");
+    const korean = require("../../src_assets/common/assets/web/public/assets/locale/ko.json");
+    assert.equal(await page.locator("html").getAttribute("lang"), "ko");
+    await page.getByLabel(korean._common.username).fill(loginUser);
+    await page.getByLabel(korean._common.password, { exact: true }).fill(pass);
+    await page.getByRole("button", { name: korean.welcome.login }).click();
+    await page.getByRole("link", { name: korean.navbar.configuration }).click();
+    await page
+      .getByRole("heading", { name: korean.navbar.configuration, exact: true })
+      .waitFor();
+    assert.equal(await page.locator("#locale").inputValue(), "ko");
+    await page.getByLabel(korean.config.hevc_mode, { exact: true }).focus();
+    assert.equal(await page.locator(":focus").getAttribute("id"), "hevc_mode");
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 780 });
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth
+        )
+      );
+      if (process.argv[3])
+        await page.screenshot({
+          path: path.join(process.argv[3], "settings-ko-" + width + ".png"),
+        });
+    }
+    await page
+      .getByRole("button", { name: "Restore previous stream settings" })
+      .click();
+    await restart();
+    assert.equal(await page.locator("html").getAttribute("lang"), "en");
+    console.log(
+      "PASS Korean login, navigation and settings heading, English restore"
+    );
     const occupied = net.createServer();
     await new Promise((ok, fail) =>
       occupied.once("error", fail).listen(alternateBase, "127.0.0.2", ok)
@@ -734,6 +771,112 @@ async function verifyCadence(exe) {
         assert.throws(() => process.kill(Number(ignored[1]), 0), {
           code: "ESRCH",
         });
+      }
+      if (process.env.SUNSHINE_TEST_CODEC_CLIENT) {
+        await page.goto(address + "/config");
+        const priorEncoder = await page.locator("#encoder").inputValue();
+        await page.locator("#encoder").selectOption("software");
+        await page.locator("#hevc_mode").selectOption("0");
+        await page.locator("#av1_mode").selectOption("2");
+        await page.locator("#stream_audio").check();
+        await page
+          .getByRole("button", { name: "Save stream settings" })
+          .click();
+        await restart();
+        const caps = await discovery("127.0.0.1", alternateBase);
+        assert.match(caps, /<ServerCodecModeSupport>65793</);
+        await page.goto(address + "/troubleshooting");
+        assert(
+          (await page.locator("main").innerText()).includes(
+            "H.264, HEVC (8-bit SDR), AV1 (8-bit SDR)"
+          )
+        );
+        for (const [format, demux] of [
+          ["1", "hevc"],
+          ["2", "obu"],
+        ]) {
+          const destination = path.join(root, demux);
+          const proc = spawn(
+            process.env.SUNSHINE_TEST_CODEC_CLIENT,
+            ["--capture-app", target, peer, "2", destination],
+            {
+              env: { ...process.env, SUN105_FILE_CODEC: format },
+              stdio: "ignore",
+              windowsHide: true,
+            }
+          );
+          assert.equal(
+            await new Promise((ok, fail) => {
+              proc.once("error", fail);
+              proc.once("exit", ok);
+            }),
+            0,
+            demux + " capture"
+          );
+          const decoded = execFileSync(
+            process.env.SUNSHINE_FFMPEG,
+            [
+              "-v",
+              "error",
+              "-xerror",
+              "-f",
+              demux,
+              "-i",
+              path.join(destination, "video.h264"),
+              "-frames:v",
+              "1",
+              "-vf",
+              "scale=16:16",
+              "-pix_fmt",
+              "gray",
+              "-f",
+              "rawvideo",
+              "pipe:1",
+            ],
+            { windowsHide: true }
+          );
+          assert.equal(decoded.length, 256);
+          await page.waitForTimeout(2400);
+        }
+        await page.goto(address + "/config");
+        await page.locator("#encoder").selectOption(priorEncoder);
+        await page.locator("#hevc_mode").selectOption("1");
+        await page.locator("#av1_mode").selectOption("1");
+        await page.locator("#stream_audio").uncheck();
+        await page
+          .getByRole("button", { name: "Save stream settings" })
+          .click();
+        await restart();
+        assert.match(
+          await discovery("127.0.0.1", alternateBase),
+          /<ServerCodecModeSupport>1</
+        );
+        const denied = spawn(
+          process.env.SUNSHINE_TEST_CODEC_CLIENT,
+          [
+            "--capture-app",
+            target,
+            peer,
+            "2",
+            path.join(root, "disabled-hevc"),
+          ],
+          {
+            env: { ...process.env, SUN105_FILE_CODEC: "1" },
+            stdio: "ignore",
+            windowsHide: true,
+          }
+        );
+        assert.notEqual(
+          await new Promise((ok, fail) => {
+            denied.once("error", fail);
+            denied.once("exit", ok);
+          }),
+          0
+        );
+        assert(await canList());
+        console.log(
+          "PASS negotiated HEVC and AV1 through paired capture, decoded both, restored H.264 advertisement"
+        );
       }
       async function canList() {
         const proc = client(["--applist", target, peer]);

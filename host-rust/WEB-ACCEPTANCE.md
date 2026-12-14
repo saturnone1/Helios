@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.6 legacy option inventory
+## RC.7 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -44,12 +44,12 @@ Source: `src_assets/common/assets/web/configs/config_tabs.json`. The rows below 
 
 | Group | Keys backed by Rust browser edits | Outstanding legacy keys |
 |---|---|---|
-| general | `sunshine_name`, `global_prep_cmd`, `min_log_level` | `locale`, `session_host_prelogin`, `session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms`, `session_host_seat`, `notify_pre_releases`, `system_tray` |
+| general | `sunshine_name`, `global_prep_cmd`, `min_log_level`, `locale` | `session_host_prelogin`, `session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms`, `session_host_seat`, `notify_pre_releases`, `system_tray` |
 | input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win`, `high_resolution_scrolling`, `always_send_scancodes` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `native_pen_touch` |
 | av | `max_bitrate`, `stream_audio`, `adapter_name`, `minimum_fps_target` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping` |
 | network | `ping_timeout`, `packetsize`, `external_ip`, `address_family`, `bind_address`, `port` | `upnp`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
 | files | `file_apps`, `log_path`, `credentials_file`, `cert`, `pkey`, `file_state` | — |
-| advanced | `min_threads`, `encoder`, `fec_percentage`, `qp` | `hevc_mode`, `av1_mode`, `capture`, `fp16_sdr_gamma_encoded` |
+| advanced | `min_threads`, `encoder`, `fec_percentage`, `qp`, `hevc_mode`, `av1_mode` | `capture`, `fp16_sdr_gamma_encoded` |
 | nv | — | `nvenc_preset`, `nvenc_twopass`, `nvenc_spatial_aq`, `nvenc_vbv_increase`, `nvenc_realtime_hags`, `nvenc_split_encode`, `nvenc_latency_over_power`, `nvenc_opengl_vulkan_on_dxgi`, `nvenc_h264_cavlc` |
 | qsv | — | `qsv_preset`, `qsv_coder`, `qsv_slow_hevc` |
 | amd | `amd_usage`, `amd_rc`, `amd_enforce_hrd`, `amd_max_au_size`, `amd_quality`, `amd_preanalysis`, `amd_vbaq`, `amd_coder` | — |
@@ -167,3 +167,27 @@ Staged payload: `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.6/payloa
 | payload/Sunshine-Operator.exe | 6ADF5BD4952DC450D55AC58EC013A7E834DD283C50164587CA561021CF9E9B47 |
 | payload/sunshine-host.exe | F0BC4EB24708EC23349FE8261DDF3333DC481264608EFF4D1CC9D35390339F63 |
 | SHA256SUMS | 649F3C396CA3B45F92A5C7B70E0FE403036CD5F10993BE5E19D15086B598F0DC |
+
+## Candidate 0.1.0-web-rc.7
+
+**44 of 104 baseline Windows settings have a Rust-backed control.** RC.7 adds the two codec settings and management language. The inventory lists the remaining 60.
+
+| Setting | Real Windows fixture evidence | Scope |
+|---|---|---|
+| `hevc_mode` | The host produced local RTP before advertising HEVC. The paired client requested format 1, recorded the owned window, and FFmpeg decoded the recording as HEVC. | 8-bit 4:2:0 software x265. HEVC aggregation and fragmentation have Rust regression tests. |
+| `av1_mode` | The paired client requested format 2 and the recording decoded as an AV1 low-overhead OBU stream. The host restored the OBU sizes and temporal delimiters omitted by RTP. | 8-bit 4:2:0 software SVT-AV1 with low-delay constant bitrate. Fragment continuity has a Rust regression test. |
+| `locale` | Korean labels were used to sign in and open settings. The saved selection survived restart, and restoring the prior settings returned the browser to English. | 22 bundled legacy catalogs. Navigation, sign-in, page titles and selected controls use legacy translations. Some operator-specific content remains English. |
+
+Existing profiles default to H.264 and English. Codec modes 0 (automatic), 1 (disabled) and 2 (8-bit SDR) are accepted. Automatic and software encoder selection can use the software codecs. Explicit AMD selection retains its H.264 backend. Support depends on the configured FFmpeg actually delivering an encoded loopback packet. Diagnostics lists the active formats. Hardware HEVC/AV1, HDR and 4:4:4 remain unavailable.
+
+**Test provenance.** Normal enrollment, application listing and H.264 capture used the existing Rust client. For alternate codecs a disposable client copy used the same authenticated exchange, packet receiver and file writer, with a fixture selector for the ANNOUNCE format. The stock file sink always requests H.264. For reproduction, apply [the file-sink fixture patch](tests/codec-file-sink.patch) using `git apply --unidiff-zero` in a disposable Moonlight source copy, build the client and set `SUNSHINE_TEST_CODEC_CLIENT` alongside the usual `SUNSHINE_TEST_CLIENT`, `SUNSHINE_TEST_PYTHON` and `SUNSHINE_FFMPEG` fixture variables. The selector executable used here had SHA-256 `984BBA0347322E57E1A5546A0E16B76A69199F779CCF943C762FEFBCBDD0E9CE`. Stock interactive-client playback remains unverified for the two formats.
+
+Real session service integration needs a disposable systemd/login seat. Audio routing needs a dedicated sink isolated from owner audio. Display mode, HDR and reset need a disposable display. Virtual controller input needs a provisioned driver. NVENC, QSV, VAAPI and VideoToolbox require matching hardware or OS fixtures, and the staged FFmpeg exposes no Vulkan video encoder. Additional localization and stock-client playback verification are possible without those fixtures. Independent RC.7 installation and rollback remain pending.
+
+The staged browser run verified both codec probes and decoded captures, rejection of an explicit HEVC request after disabling it, and retained access to the paired application list. Settings screenshots at 390 and 1280 pixels show the localized controls and keyboard focus. The browser-first payload is staged at `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.7/payload`. Its sibling `SHA256SUMS` covers 17 verified files.
+
+| Artifact | SHA-256 |
+|---|---|
+| payload/Sunshine-Operator.exe | 607D2A23E72574684228B70915F54B27F0CC3580D3097B4AD7930195770A2C7B |
+| payload/sunshine-host.exe | 4871F91AE4F7B58898C3BF73C02ABDD8BF601BEC19CD24FB20AF71AA3A93D5D6 |
+| SHA256SUMS | 31EDBDCBE3186C56C84D17E41155BA50333F2AD0A93575367DDFC56EB1348DB4 |

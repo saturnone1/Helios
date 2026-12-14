@@ -23,6 +23,7 @@ pub const TUNES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Media {
+    pub locale: String,
     #[serde(flatten)]
     pub network: crate::network::Network,
     /// Operator event log severity threshold and optional profile-relative destination.
@@ -65,6 +66,9 @@ pub struct Media {
     pub min_threads: u8,
     /// Profile override, or automatic selection via the host environment.
     pub encoder: String,
+    /// Optional 8-bit software codec modes: auto (0), off (1), or enabled after probe (2).
+    pub hevc_mode: u8,
+    pub av1_mode: u8,
     /// Optional exact DXGI hardware adapter description for Windows.Graphics.Capture.
     pub adapter_name: String,
     /// Minimum requested cadence for WGC window capture (0 preserves the capture clock).
@@ -158,6 +162,7 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             network: Default::default(),
+            locale: "en".into(),
             min_log_level: 2,
             log_path: String::new(),
             file_apps: "web-apps.json".into(),
@@ -182,6 +187,8 @@ impl Default for Media {
             fec_percentage: 0,
             min_threads: 2,
             encoder: "auto".into(),
+            hevc_mode: 1,
+            av1_mode: 1,
             adapter_name: String::new(),
             minimum_fps_target: 0.,
             preset: "ultrafast".into(),
@@ -271,6 +278,11 @@ impl Media {
                 || safe_filename(&self.credentials_file, ".account"))
             && (self.file_state.is_empty() || safe_filename(&self.file_state, ".devices.json"))
             && (self.minimum_fps_target == 0. || (0.1..=60.).contains(&self.minimum_fps_target))
+            && crate::locale::CHOICES
+                .iter()
+                .any(|(id, _)| *id == self.locale)
+            && self.hevc_mode <= 2
+            && self.av1_mode <= 2
             && self.network.valid()
             && self.adapter_name.len() <= 256
             && !self.adapter_name.chars().any(char::is_control)

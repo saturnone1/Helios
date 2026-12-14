@@ -203,14 +203,23 @@ fn recovery_shards(data: &[Vec<u8>], count: usize) -> Vec<Vec<u8>> {
 
 /// Reassemble FFmpeg's loopback RTP sender into one bounded Annex B access unit.
 #[derive(Default)]
-pub struct H264 {
+pub struct VideoFrame {
+    codec: crate::codec::Codec,
+    fragment: Vec<u8>,
+    open: bool,
     unit: Vec<u8>,
     next: Option<u16>,
     timestamp: Option<u32>,
     idr: bool,
     broken: bool,
 }
-impl H264 {
+impl VideoFrame {
+    pub fn new(codec: crate::codec::Codec) -> Self {
+        Self {
+            codec,
+            ..Self::default()
+        }
+    }
     /// Discard incomplete access units after local packet loss.
     pub fn push(&mut self, p: &[u8]) -> Option<(u32, bool, Vec<u8>)> {
         if p.len() <= 12 || p[0] != 0x80 {
@@ -220,6 +229,8 @@ impl H264 {
         let seq = u16::from_be_bytes(p[2..4].try_into().ok()?);
         if self.timestamp != Some(ts) {
             self.timestamp = Some(ts);
+            self.fragment.clear();
+            self.open = false;
             self.unit.clear();
             self.idr = false;
             self.broken = false;
@@ -229,6 +240,25 @@ impl H264 {
         }
         self.next = Some(seq.wrapping_add(1));
         let data = &p[12..];
+        if !self.broken {
+            self.broken = match self.codec {
+                crate::codec::Codec::H264 => self.h264(data),
+                crate::codec::Codec::Hevc => self.hevc(data),
+                crate::codec::Codec::Av1 => self.av1(data),
+            }
+            .is_none();
+        }
+        if self.unit.len() + self.fragment.len() > 2 * 1024 * 1024 {
+            self.broken = true;
+            self.unit.clear();
+        }
+        if !self.broken && !self.open && !self.unit.is_empty() && p[1] & 0x80 != 0 {
+            Some((ts, self.idr, std::mem::take(&mut self.unit)))
+        } else {
+            None
+        }
+    }
+    fn h264(&mut self, data: &[u8]) -> Option<()> {
         match data[0] & 31 {
             1..=23 => self.nal(data),
             24 => {
@@ -249,23 +279,113 @@ impl H264 {
                 }
                 self.unit.extend(&data[2..]);
             }
-            _ => self.broken = true,
+            _ => return None,
         }
-        if self.unit.len() > 2 * 1024 * 1024 {
-            self.broken = true;
-            self.unit.clear();
+        Some(())
+    }
+    /// Reassemble HEVC single NAL, aggregation and fragmentation packets without decoding-order fields.
+    fn hevc(&mut self, data: &[u8]) -> Option<()> {
+        let kind = (data.first()? >> 1) & 63;
+        let second = *data.get(1)?;
+        match kind {
+            0..=47 if !self.open => self.nal(data),
+            48 if !self.open => {
+                let mut rest = &data[2..];
+                while !rest.is_empty() {
+                    let size = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+                    if size < 2 {
+                        return None;
+                    }
+                    self.nal(rest.get(2..2 + size)?);
+                    rest = &rest[2 + size..];
+                }
+            }
+            49 if data.len() > 3 => {
+                let fu = data[2];
+                let start = fu & 128 != 0;
+                if start == self.open {
+                    return None;
+                }
+                if start {
+                    self.nal(&[(data[0] & 0x81) | ((fu & 63) << 1), second]);
+                }
+                self.open = fu & 64 == 0;
+                self.unit.extend_from_slice(&data[3..]);
+            }
+            _ => return None,
         }
-        if !self.broken && p[1] & 0x80 != 0 {
-            Some((ts, self.idr, std::mem::take(&mut self.unit)))
-        } else {
-            None
+        Some(())
+    }
+    /// Convert AV1 RTP aggregation elements into a low-overhead OBU stream with explicit lengths.
+    fn av1(&mut self, data: &[u8]) -> Option<()> {
+        let flags = data[0];
+        if (flags & 128 != 0) != self.open {
+            return None;
         }
+        self.idr |= flags & 8 != 0;
+        let count = usize::from((flags >> 4) & 3);
+        let mut rest = &data[1..];
+        let mut index = 0;
+        while !rest.is_empty() {
+            index += 1;
+            let size = if index == count {
+                rest.len()
+            } else {
+                leb_size(&mut rest)?
+            };
+            if size == 0 {
+                return None;
+            }
+            self.fragment.extend_from_slice(rest.get(..size)?);
+            rest = &rest[size..];
+            self.open = rest.is_empty() && flags & 64 != 0;
+            if !self.open {
+                let header = *self.fragment.first()?;
+                let offset = 1 + usize::from(header & 4 != 0);
+                let payload = self.fragment.get(offset..)?;
+                self.idr |= (header >> 3) & 15 == 1;
+                // RFC 9364 omits temporal delimiters from RTP. Restore one for the elementary stream.
+                if self.unit.is_empty() && (header >> 3) & 15 != 2 {
+                    self.unit.extend([0x12, 0]);
+                }
+                self.unit.push(header | 2);
+                self.unit.extend_from_slice(&self.fragment[1..offset]);
+                if header & 2 == 0 {
+                    let mut n = payload.len();
+                    while n >= 128 {
+                        self.unit.push((n as u8 & 127) | 128);
+                        n >>= 7;
+                    }
+                    self.unit.push(n as u8);
+                }
+                self.unit.extend_from_slice(payload);
+                self.fragment.clear();
+            }
+        }
+        (index != 0 && (count == 0 || index == count)).then_some(())
     }
     fn nal(&mut self, data: &[u8]) {
         self.unit.extend([0, 0, 0, 1]);
-        self.idr |= data[0] & 31 == 5;
+        self.idr |= match self.codec {
+            crate::codec::Codec::Hevc => (16..=21).contains(&((data[0] >> 1) & 63)),
+            _ => data[0] & 31 == 5,
+        };
         self.unit.extend(data);
     }
+}
+
+/// Read a bounded OBU element length and advance over its encoded prefix.
+fn leb_size(bytes: &mut &[u8]) -> Option<usize> {
+    let mut size = 0;
+    for shift in [0, 7, 14, 21] {
+        let (&b, rest) = bytes.split_first()?;
+        *bytes = rest;
+        size |= usize::from(b & 127) << shift;
+        if b & 128 == 0 {
+            return Some(size);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -345,8 +465,33 @@ mod tests {
     }
 
     #[test]
+    fn hevc_fragments_and_aggregation_rebuild_annex_b() {
+        let mut frame = VideoFrame::new(crate::codec::Codec::Hevc);
+        assert!(frame.hevc(&[98, 1, 0x80 | 19, 0x20]).is_some());
+        assert!(frame.open);
+        assert!(frame.hevc(&[98, 1, 0x40 | 19, 0x30]).is_some());
+        assert!(frame.idr && !frame.open);
+        assert_eq!(frame.unit, [0, 0, 0, 1, 38, 1, 0x20, 0x30]);
+        assert!(frame.hevc(&[96, 1, 0, 2, 64, 1]).is_some());
+        assert!(frame.hevc(&[98, 1, 19, 4]).is_none());
+        assert!(frame.hevc(&[96, 1, 0, 3, 1]).is_none());
+    }
+
+    #[test]
+    fn av1_fragments_restore_temporal_delimiter_and_lengths() {
+        let mut frame = VideoFrame::new(crate::codec::Codec::Av1);
+        assert!(frame.av1(&[0x58, 8, 42]).is_some());
+        assert!(frame.open);
+        assert!(frame.av1(&[0xa0, 1, 43, 0x30, 44]).is_some());
+        assert_eq!(frame.unit, [0x12, 0, 10, 2, 42, 43, 0x32, 1, 44]);
+        assert!(frame.idr && !frame.open);
+        assert!(frame.av1(&[0x90, 42]).is_none());
+        assert!(frame.av1(&[0, 0x80]).is_none());
+    }
+
+    #[test]
     fn incomplete_access_unit_is_discarded_and_next_frame_recovers() {
-        let mut h = H264::default();
+        let mut h = VideoFrame::default();
         let mut p = vec![0x80, 96, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0x7c, 0x85, 2];
         assert!(h.push(&p).is_none());
         p[3] = 3;

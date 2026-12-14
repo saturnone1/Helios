@@ -84,7 +84,14 @@ fn uploaded_png<'a>(data: &'a [u8], boundary: &str) -> io::Result<&'a [u8]> {
         .ok_or_else(bad)
 }
 /// Frame the page using stable routes and a keyboard-accessible navigation bar.
-fn page(title: &str, path: &str, body: &str, authenticated: bool) -> String {
+fn page(
+    locale: &crate::locale::Catalog,
+    title: &str,
+    path: &str,
+    body: &str,
+    authenticated: bool,
+) -> String {
+    let title = esc(locale.label(title));
     let mut nav = String::new();
     if authenticated {
         for (url, label) in NAV {
@@ -93,12 +100,18 @@ fn page(title: &str, path: &str, body: &str, authenticated: bool) -> String {
             } else {
                 ""
             };
+            let label = esc(locale.label(label));
             nav.push_str(&format!("<a href='{url}'{current}>{label}</a>"));
         }
-        nav.push_str("<a href='/password'>Account</a><a href='/logout'>Sign out</a>");
+        nav.push_str(&format!(
+            "<a href='/password'>{}</a><a href='/logout'>{}</a>",
+            esc(locale.label("Account")),
+            esc(locale.label("Sign out"))
+        ));
     }
     format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}</style><header><div><strong>Sunshine</strong><nav aria-label='Host management'>{nav}</nav></div></header><main><h1>{title}</h1>{body}</main></html>",
+        "<!doctype html><html lang='{}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}</style><header><div><strong>Sunshine</strong><nav aria-label='Host management'>{nav}</nav></div></header><main><h1>{title}</h1>{body}</main></html>",
+        esc(&locale.language),
         include_str!("admin.css")
     )
 }
@@ -108,6 +121,7 @@ fn form(path: &str, fields: &str, label: &str) -> String {
 }
 /// Keep browser credentials and state scoped to this profile and host generation.
 struct Admin {
+    locale: crate::locale::Catalog,
     host: String,
     account: PathBuf,
     dir: PathBuf,
@@ -148,6 +162,7 @@ pub fn start(
     pairs: Arc<Mutex<Pairing>>,
 ) -> io::Result<thread::JoinHandle<()>> {
     let host = format!("{id}.localhost:{}", port + 1);
+    let locale = crate::locale::Catalog::load(&state.lock().unwrap().launches.media.locale);
     let mut bootstrap = None;
     let account_name = state
         .lock()
@@ -168,12 +183,13 @@ pub fn start(
         );
         profile::replace(
             &dir.join("open-sunshine.html"),
-            &page("Welcome", "", &body, false),
+            &page(&locale, "Welcome", "", &body, false),
         )?;
         bootstrap = Some(nonce);
     }
     println!("management http://{host}/");
     let mut admin = Admin {
+        locale,
         host,
         account,
         dir: dir.into(),
@@ -196,6 +212,9 @@ pub fn start(
 }
 /// Render or mutate the authenticated host. Form values are never logged.
 impl Admin {
+    fn page(&self, title: &str, path: &str, body: &str, authenticated: bool) -> String {
+        page(&self.locale, title, path, body, authenticated)
+    }
     fn request(&mut self, mut r: Request) -> io::Result<()> {
         let (path, query) = r.url().split_once('?').unwrap_or((r.url(), ""));
         let path = path.to_owned();
@@ -266,7 +285,7 @@ impl Admin {
             } else {
                 (400, "Choose a PNG file. Upload form is invalid.")
             };
-            let body = page(
+            let body = self.page(
                 "Application cover",
                 "/apps",
                 &format!("<p role=status>{note}</p><a href=/apps>View applications</a>"),
@@ -334,7 +353,7 @@ impl Admin {
             let v = secret()?;
             cookie = Some(format!("__Host-setup={v}"));
             self.setup = Some(v);
-            page(
+            self.page(
                 "Welcome",
                 "",
                 "<p><a href=/welcome>Create your administrator account</a></p>",
@@ -348,7 +367,7 @@ impl Admin {
                     let _ = fs::remove_file(self.dir.join("open-sunshine.html"));
                     redirect("/login", &mut location)
                 } else {
-                    page(
+                    self.page(
                         "Create administrator",
                         "",
                         &format!(
@@ -365,7 +384,7 @@ impl Admin {
                 }
             } else {
                 status = 403;
-                page(
+                self.page(
                     "Welcome",
                     "",
                     "<p>Open open-sunshine.html in your private host profile to create the first account.</p>",
@@ -391,7 +410,7 @@ impl Admin {
                         self.retry = Instant::now() + Duration::from_secs(1);
                     }
                 }
-                page(
+                self.page(
                     "Sign in",
                     "",
                     &format!(
@@ -401,7 +420,19 @@ impl Admin {
                         } else {
                             ""
                         },
-                        form("/login", LOGIN, "Sign in")
+                        form(
+                            "/login",
+                            &LOGIN
+                                .replace(
+                                    "Username",
+                                    &esc(self.locale.text("_common", "username", "Username"))
+                                )
+                                .replace(
+                                    "Password",
+                                    &esc(self.locale.text("_common", "password", "Password"))
+                                ),
+                            &esc(self.locale.label("Sign in"))
+                        )
                     ),
                     false,
                 )
@@ -490,7 +521,7 @@ impl Admin {
                     )
                 }
             };
-            return Ok(page("Application editor", "/apps", &body, true));
+            return Ok(self.page("Application editor", "/apps", &body, true));
         }
         let mut note = String::new();
         if post {
@@ -499,16 +530,16 @@ impl Admin {
                     if matches!(val("action"),"reuse-cover"|"clear-cover"){
                         let result=self.state.lock().unwrap().launches.catalog.change_cover(&self.dir,val("revision").parse().unwrap_or(u64::MAX),val("id").parse().unwrap_or(0),(val("action")=="reuse-cover").then(||val("source").parse().unwrap_or(0)));
                         if result.is_err(){*status=409;}
-                        return Ok(page("Application cover",path,if result.is_ok(){"<p role=status>Application cover saved.</p><a href=/apps>View applications</a>"}else{"<p role=status>Application or cover unavailable. Reload the catalog.</p><a href=/apps>View applications</a>"},true));
+                        return Ok(self.page("Application cover",path,if result.is_ok(){"<p role=status>Application cover saved.</p><a href=/apps>View applications</a>"}else{"<p role=status>Application or cover unavailable. Reload the catalog.</p><a href=/apps>View applications</a>"},true));
                     }
-                    if val("action")=="restore"{let result=self.state.lock().unwrap().launches.catalog.restore(&self.dir,val("revision").parse().unwrap_or(u64::MAX));if result.is_err(){*status=409;}return Ok(page("Applications",path,if result.is_ok(){"<p role=status>Previous application list restored.</p><a href=/apps>View applications</a>"}else{"<p role=status>Restore failed. Reload the catalog.</p><a href=/apps>View applications</a>"},true));}
+                    if val("action")=="restore"{let result=self.state.lock().unwrap().launches.catalog.restore(&self.dir,val("revision").parse().unwrap_or(u64::MAX));if result.is_err(){*status=409;}return Ok(self.page("Applications",path,if result.is_ok(){"<p role=status>Previous application list restored.</p><a href=/apps>View applications</a>"}else{"<p role=status>Restore failed. Reload the catalog.</p><a href=/apps>View applications</a>"},true));}
                     let id = if f.contains_key("id") {
                         Some(val("id").parse().unwrap_or(0))
                     } else {
                         None
                     };
-                    let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
-                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f)),true));}};
+                    let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(self.page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
+                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(self.page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f)),true));}};
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
                         wait_all:f.contains_key("wait_all"),auto_detach:f.contains_key("auto_detach"),exit_timeout:if val("exit_timeout").is_empty(){0}else{val("exit_timeout").parse().unwrap_or(255)},detached,name: val("name").into(),
                         directory: val("directory").into(),
@@ -526,7 +557,7 @@ impl Admin {
                         Ok(()) => "Application list saved.",
                         Err(e) => {
                             *status = 409;
-                            return Ok(page(
+                            return Ok(self.page(
                                 "Applications",
                                 path,
                                 &format!(
@@ -540,7 +571,7 @@ impl Admin {
                 }
                 "/close-apps"=>{
                     let n=self.state.lock().unwrap().launches.close_all();
-                    return Ok(page("Close applications",path,&format!("<p role=status>{n} active application sessions closed.</p><a href=/troubleshooting>Return to diagnostics</a>"),true));
+                    return Ok(self.page("Close applications",path,&format!("<p role=status>{n} active application sessions closed.</p><a href=/troubleshooting>Return to diagnostics</a>"),true));
                 }
                 "/stop" => {
                     self.state.lock().unwrap().stop();
@@ -552,11 +583,11 @@ impl Admin {
                             let addr=val("external_ip").trim();
                             match (crate::preparation::parse(val("global_prepare"),val("global_undo")),if addr.is_empty(){Ok(None)}else{addr.parse::<std::net::IpAddr>().map(Some)}) {
                                 (Ok(steps),Ok(ip))=>(steps,ip),
-                                _=>{*status=400;return Ok(page("Settings",path,"<p>Check the advertised IP address and global command arrays.</p><a href=/config>Return to settings</a>",true));}
+                                _=>{*status=400;return Ok(self.page("Settings",path,"<p>Check the advertised IP address and global command arrays.</p><a href=/config>Return to settings</a>",true));}
                             }
                         }else{(vec![],None)};
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -567,7 +598,7 @@ impl Admin {
                             packetsize:val("packetsize").parse().unwrap_or(1),ping_timeout:val("ping_timeout").parse().unwrap_or(0), keybindings:serde_json::from_str(val("keybindings")).unwrap_or_else(|_|vec![0]),
                             fec_percentage:val("fec_percentage").parse().unwrap_or(255),qp:if cfg!(windows){val("qp").parse().unwrap_or(255)}else{28},max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
                             min_threads: val("min_threads").parse().unwrap_or(0),
-                            encoder: val("encoder").into(),adapter_name:val("adapter_name").into(),minimum_fps_target:if cfg!(windows){val("minimum_fps_target").parse().unwrap_or(-1.)}else{0.},
+                            hevc_mode:val("hevc_mode").parse().unwrap_or(255),av1_mode:val("av1_mode").parse().unwrap_or(255),encoder: val("encoder").into(),adapter_name:val("adapter_name").into(),minimum_fps_target:if cfg!(windows){val("minimum_fps_target").parse().unwrap_or(-1.)}else{0.},
                             preset: val("sw_preset").into(),
                             tune: val("sw_tune").into(),
                             keyboard: f.contains_key("keyboard"),
@@ -590,7 +621,7 @@ impl Admin {
                         let next=crate::preferences::Saved::load(&self.dir)?.current.network;
                         match crate::network::reserve(&st.listeners,&next.addresses()?,next.base(self.port)){
                             Ok(sockets)=>st.next_listeners=sockets,
-                            Err(_)=>{*status=409;return Ok(page("Settings",path,"<p role=status>Restart could not reserve the requested loopback listeners. The current host is still running.</p><a href=/config>Return to settings</a>",true));}
+                            Err(_)=>{*status=409;return Ok(self.page("Settings",path,"<p role=status>Restart could not reserve the requested loopback listeners. The current host is still running.</p><a href=/config>Return to settings</a>",true));}
                         }
                         super::events::record("Restart requested", None);
                         st.restart = true;
@@ -909,6 +940,9 @@ impl Admin {
                             "Streaming address family",
                             "address_family",
                         ),
+                        ("locale", "Management language", "locale"),
+                        ("hevc_mode", "HEVC support", "hevc_mode"),
+                        ("av1_mode", "AV1 support", "av1_mode"),
                         ("file_state", "Paired device state filename", "file_state"),
                         ("file_apps", "Application catalog filename", "file_apps"),
                         ("log_path", "Event log filename", "log_path"),
@@ -1009,7 +1043,9 @@ impl Admin {
                         })
                         .collect::<String>()
                 };
-                let general = format!(
+                let setting_label =
+                    |key: &str, fallback: &str| esc(self.locale.text("config", key, fallback));
+                let mut general = format!(
                     "<h2>Profile files</h2><label>Paired device state filename<input id=file_state name=file_state value='{}'></label><p>Each .devices.json file has its own enrollment list. A new filename starts empty. Leave blank to use the original list.</p><label>Browser account filename<input id=credentials_file name=credentials_file value='{}'></label><p>Select an existing private profile .account verifier or the original web-account file. Sign in with that account after restarting.</p><p>To change the streaming identity, place a matching 2048-bit RSA key and current certificate in the private profile. Paired clients may require enrollment again. Leave both filenames empty to use the original identity.</p><label>Host private key filename (.key.pem)<input id=pkey name=pkey value='{}'></label><label>Host certificate filename (.cert.pem)<input id=cert name=cert value='{}'></label><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><h2>Host and session defaults</h2><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 name=key_repeat_frequency value={}></label>",
                     esc(&saved.current.file_state),
                     esc(&saved.current.credentials_file),
@@ -1038,7 +1074,38 @@ impl Admin {
                     saved.current.key_repeat_delay,
                     saved.current.key_repeat_frequency
                 );
-                let mut general = general;
+                general += &format!(
+                    "<label>{}<select id=locale name=locale>{}</select></label>",
+                    esc(self.locale.text("config", "locale", "Management language")),
+                    crate::locale::CHOICES
+                        .iter()
+                        .map(|(id, label)| format!(
+                            "<option value='{id}' {}>{}</option>",
+                            if *id == saved.current.locale {
+                                "selected"
+                            } else {
+                                ""
+                            },
+                            esc(label)
+                        ))
+                        .collect::<String>()
+                );
+                general += "<h2>Software video formats</h2><p>Automatic and software encoder selection support 8-bit 4:2:0 HEVC and AV1. Restart tests each selected format. Diagnostics shows which formats the host advertises.</p>";
+                for (key, label, value) in [
+                    ("hevc_mode", "HEVC support", saved.current.hevc_mode),
+                    ("av1_mode", "AV1 support", saved.current.av1_mode),
+                ] {
+                    let label = setting_label(key, label);
+                    general +=
+                        &format!("<label for={key}>{label}</label><select id={key} name={key}>");
+                    for (v, name) in [(0, "Automatic"), (1, "Disabled"), (2, "Enable 8-bit SDR")] {
+                        general += &format!(
+                            "<option value={v} {}>{name}</option>",
+                            if v == value { "selected" } else { "" }
+                        );
+                    }
+                    general += "</select>";
+                }
                 general += &format!(
                     "<h2>Streaming listeners</h2><label>Streaming address family<select id=address_family name=address_family>{}</select></label><label>Streaming bind address<input id=bind_address name=bind_address value='{}'></label><p>Leave blank to use the loopback address for each selected family, or enter a single loopback IP.</p><label>Streaming base port<input type=number id=port name=port min=0 max=65514 value={}></label><p>Zero uses the launcher port. Management stays at its original browser address.</p>",
                     options(&["ipv4", "both"], &saved.current.network.address_family),
@@ -1117,6 +1184,7 @@ impl Admin {
                             .map(String::as_str)
                             .unwrap_or("");
                         let label = key.trim_start_matches("amd_").replace('_', " ");
+                        let label = setting_label(key, &label);
                         amd += &format!("<label for='{key}'>{label} ({key})</label>");
                         if values.is_empty() {
                             amd += &format!(
@@ -1132,8 +1200,16 @@ impl Admin {
                     }
                     amd.push_str("</details>");
                 }
+                let input_label = setting_label("category_input", "Input");
+                let software_label = setting_label("category_software_encoder", "Software encoder");
+                let network_label = setting_label("category_network", "Network");
+                let keyboard_label = setting_label("keyboard", "Keyboard");
+                let mouse_label = setting_label("mouse", "Mouse");
+                let preset_label = setting_label("sw_preset", "Preset");
+                let tune_label = setting_label("sw_tune", "Tuning");
+                let encoder_label = setting_label("encoder", "Video encoder");
                 body += &format!(
-                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Video FEC redundancy (%)<input id=fec_percentage type=number min=0 max=100 name=fec_percentage value={}></label><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
+                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>{input_label}</h2><label><input type=checkbox name=keyboard {}> {keyboard_label}</label><label><input type=checkbox name=mouse {}> {mouse_label}</label><h2 tabindex=-1 id=software>{software_label}</h2><label for=sw_preset>{preset_label}</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>{tune_label}</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>{network_label}</h2><label>Video FEC redundancy (%)<input id=fec_percentage type=number min=0 max=100 name=fec_percentage value={}></label><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>{encoder_label}</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
                     saved.revision,
                     if saved.current.keyboard {
                         "checked"
@@ -1202,6 +1278,17 @@ impl Admin {
             }
             "/troubleshooting" => {
                 let st = self.state.lock().unwrap();
+                let mut formats = vec!["H.264"];
+                if st.launches.codecs.hevc {
+                    formats.push("HEVC (8-bit SDR)");
+                }
+                if st.launches.codecs.av1 {
+                    formats.push("AV1 (8-bit SDR)");
+                }
+                body += &format!(
+                    "<section><h2>Advertised video formats</h2><p>{}</p></section>",
+                    formats.join(", ")
+                );
                 let port = st.launches.media.network.base(self.port);
                 let bound = st
                     .listeners
@@ -1280,6 +1367,6 @@ impl Admin {
                 "Page unavailable"
             }
         };
-        Ok(page(title, path, &body, true))
+        Ok(self.page(title, path, &body, true))
     }
 }

@@ -1,6 +1,6 @@
 //! Per-launch UDP endpoints, encrypted ENet control, and scoped capture workers.
 use crate::{
-    packet::{Counters, H264},
+    packet::{Counters, VideoFrame},
     target::{Input, Target},
 };
 use openssl::{
@@ -33,16 +33,18 @@ struct Format {
     bitrate: u32,
     audio_ms: u32,
     min_fec: u8,
+    codec: crate::codec::Codec,
 }
 
 impl Format {
-    fn parse(body: &str, fec_enabled: bool) -> Option<Self> {
-        let attr = |name: &str| {
+    fn parse(body: &str, fec_enabled: bool, codecs: crate::codec::Support) -> Option<Self> {
+        let value = |name: &str| {
             body.lines()
                 .filter_map(|s| s.trim_end().strip_prefix("a=")?.split_once(':'))
                 .find(|(k, _)| *k == name)
-                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .map(|(_, v)| v)
         };
+        let attr = |name: &str| value(name)?.parse::<u32>().ok();
         println!(
             "announce channels={:?} packet_ms={:?} encryption={:?} control={:?} width={:?} height={:?} fps={:?} packet={:?} kbps={:?}",
             attr("x-nv-audio.surround.numChannels"),
@@ -78,7 +80,14 @@ impl Format {
         {
             return None;
         }
+        let optional = |key: &str| value(key).unwrap_or("0").parse::<u32>().ok();
+        if optional("x-nv-video[0].dynamicRangeMode")? != 0
+            || optional("x-ss-video[0].chromaSamplingType")? != 0
+        {
+            return None;
+        }
         Some(Self {
+            codec: codecs.negotiate(optional("x-nv-vqos[0].bitStreamFormat")?)?,
             width: w as u16,
             height: h as u16,
             fps: fps as u16,
@@ -99,6 +108,7 @@ impl Format {
 }
 /// Each handshake gets independent media sockets, control connect data and an opaque RTSP session.
 pub struct Streams {
+    codecs: crate::codec::Support,
     media: crate::preferences::Media,
     ports: [UdpSocket; 3],
     peer_ip: IpAddr,
@@ -114,11 +124,13 @@ impl Streams {
     pub fn new(
         (ip, peer_ip): (IpAddr, IpAddr),
         media: crate::preferences::Media,
+        codecs: crate::codec::Support,
     ) -> io::Result<Self> {
         let mut random = [0; 20];
         rand_bytes(&mut random)?;
         let bind = || UdpSocket::bind((ip, 0));
         Ok(Self {
+            codecs,
             media,
             ports: [bind()?, bind()?, bind()?],
             peer_ip,
@@ -162,8 +174,9 @@ impl Streams {
         if session != Some(&self.id) || self.setup != [true; 3] || self.worker.is_some() {
             return Err(invalid());
         }
-        self.format =
-            Some(Format::parse(body, self.media.fec_percentage != 0).ok_or_else(invalid)?);
+        self.format = Some(
+            Format::parse(body, self.media.fec_percentage != 0, self.codecs).ok_or_else(invalid)?,
+        );
         Ok(())
     }
     /// Indicate whether a streaming worker currently owns the capture processes.
@@ -415,6 +428,7 @@ fn producers(
         _ => env::var("SUNSHINE_VIDEO_ENCODER"),
     };
     let hardware = cfg!(windows)
+        && format.codec == crate::codec::Codec::H264
         && match selected.as_deref() {
             Ok("libx264") => false,
             Ok("h264_amf") => true,
@@ -442,7 +456,11 @@ fn producers(
                 .success(),
             _ => return Err(invalid()),
         };
-    let encoder = if hardware { "h264_amf" } else { "libx264" };
+    let encoder = if hardware {
+        "h264_amf"
+    } else {
+        format.codec.encoder()
+    };
     if hardware {
         if media.amd.get("amd_rc").is_some_and(|mode| mode == "cqp") {
             let qp = media.qp.to_string();
@@ -453,8 +471,10 @@ fn producers(
             let (flag, arg) = crate::preferences::amd_option(key, value).ok_or_else(invalid)?;
             video.arg(format!("-{flag}")).arg(arg);
         }
-    } else {
+    } else if format.codec == crate::codec::Codec::H264 {
         video.args(["-preset", &media.preset, "-tune", &media.tune]);
+    } else {
+        format.codec.configure(&mut video, media.min_threads);
     }
     let bitrate = if media.max_bitrate == 0 {
         format.bitrate
@@ -694,7 +714,7 @@ impl Runtime {
         let mut wheel = Wheel::default();
         let mut counters = Counters::default();
         counters.configure_fec(self.media.fec_percentage, self.format.min_fec);
-        let mut frame = H264::default();
+        let mut frame = VideoFrame::new(self.format.codec);
         let mut buf = [0u8; 2048];
         let mut last = [Instant::now(); 2];
         let mut connected = false;

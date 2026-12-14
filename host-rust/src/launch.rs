@@ -61,6 +61,7 @@ pub struct Launches {
     /// Emit the legacy stdin operator session selector only in console mode.
     pub console: bool,
     pub media: crate::preferences::Media,
+    pub codecs: crate::codec::Support,
     pub catalog: crate::catalog::Catalog,
     sessions: Vec<Session>,
     companions: Companions,
@@ -137,7 +138,7 @@ impl Launches {
             .command
             .split_first()
             .ok_or(io::Error::other("no configured target"))?;
-        let streams = crate::streaming::Streams::new(route, self.media.clone())?;
+        let streams = crate::streaming::Streams::new(route, self.media.clone(), self.codecs)?;
         let mut command = Command::new(program);
         if !app.directory.is_empty() {
             command.current_dir(&app.directory);
@@ -293,6 +294,15 @@ impl Launches {
                 .find(|(k, _)| k.eq_ignore_ascii_case("session"))
                 .map(|(_, v)| v.trim());
             let mut extra = String::new();
+            let mut description = String::from(
+                "v=0\r\na=x-ss-general.featureFlags:0\r\na=x-ss-general.encryptionSupported:7\r\na=x-ss-general.encryptionRequested:7\r\na=fmtp:97 surround-params=21101\r\n",
+            );
+            if self.codecs.hevc {
+                description += "sprop-parameter-sets=AAAAAU\r\n";
+            }
+            if self.codecs.av1 {
+                description += "a=rtpmap:98 AV1/90000\r\n";
+            }
             let (status, body) = match method {
                 "SETUP" => match s.streams.setup(target, session) {
                     Ok(headers) => {
@@ -319,10 +329,7 @@ impl Launches {
                     }
                 }
                 "OPTIONS" => ("200 OK", ""),
-                "DESCRIBE" => (
-                    "200 OK",
-                    "v=0\r\na=x-ss-general.featureFlags:0\r\na=x-ss-general.encryptionSupported:7\r\na=x-ss-general.encryptionRequested:7\r\na=fmtp:97 surround-params=21101\r\n",
-                ),
+                "DESCRIBE" => ("200 OK", description.as_str()),
                 _ => ("501 Not Implemented", ""),
             };
             let route = match method {
