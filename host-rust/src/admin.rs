@@ -511,13 +511,13 @@ impl Admin {
     fn view(&mut self, path: &str, post: bool, f: &Fields, status: &mut u16) -> io::Result<String> {
         let val = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
         if post && let Some(key) = path.strip_prefix("/browse/") {
-            let body = match crate::app_editor::browse(key, f, &self.dir) {
+            let body = match crate::app_editor::browse(key, f, &self.dir, &self.locale) {
                 Ok(body) => body,
                 Err(_) => {
                     *status = 400;
                     format!(
                         "<p role=status>Folder or selection unavailable. Choose a local folder or enter a path directly.</p>{}",
-                        crate::app_editor::editor(f)
+                        crate::app_editor::editor(f, &self.locale)
                     )
                 }
             };
@@ -539,7 +539,7 @@ impl Admin {
                         None
                     };
                     let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(self.page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
-                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(self.page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f)),true));}};
+                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(self.page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f,&self.locale)),true));}};
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
                         wait_all:f.contains_key("wait_all"),auto_detach:f.contains_key("auto_detach"),exit_timeout:if val("exit_timeout").is_empty(){0}else{val("exit_timeout").parse().unwrap_or(255)},detached,name: val("name").into(),
                         directory: val("directory").into(),
@@ -586,8 +586,26 @@ impl Admin {
                                 _=>{*status=400;return Ok(self.page("Settings",path,"<p>Check the advertised IP address and global command arrays.</p><a href=/config>Return to settings</a>",true));}
                             }
                         }else{(vec![],None)};
+                        let mut hardware=crate::preferences::Saved::load(&self.dir)?.current.hardware;
+                        if val("action")=="media"{
+                            for &(id,available) in crate::codec::vendors(){
+                                if !available {continue;}
+                                if id=="nvenc"{
+                                    hardware.nvenc_preset=val("nvenc_preset").parse().unwrap_or(0);
+                                    hardware.nvenc_split_encode=val("nvenc_split_encode").into();
+                                    hardware.nvenc_twopass=val("nvenc_twopass").into();
+                                    hardware.nvenc_vbv_increase=val("nvenc_vbv_increase").parse().unwrap_or(u16::MAX);
+                                    hardware.nvenc_spatial_aq=f.contains_key("nvenc_spatial_aq");
+                                    hardware.nvenc_h264_cavlc=f.contains_key("nvenc_h264_cavlc");
+                                }else{
+                                    hardware.qsv_preset=val("qsv_preset").into();
+                                    hardware.qsv_slow_hevc=f.contains_key("qsv_slow_hevc");
+                                    hardware.qsv_coder=val("qsv_coder").into();
+                                }
+                            }
+                        }
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            hardware,locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -598,7 +616,7 @@ impl Admin {
                             packetsize:val("packetsize").parse().unwrap_or(1),ping_timeout:val("ping_timeout").parse().unwrap_or(0), keybindings:serde_json::from_str(val("keybindings")).unwrap_or_else(|_|vec![0]),
                             fec_percentage:val("fec_percentage").parse().unwrap_or(255),qp:if cfg!(windows){val("qp").parse().unwrap_or(255)}else{28},max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
                             min_threads: val("min_threads").parse().unwrap_or(0),
-                            hevc_mode:val("hevc_mode").parse().unwrap_or(255),av1_mode:val("av1_mode").parse().unwrap_or(255),encoder: val("encoder").into(),adapter_name:val("adapter_name").into(),minimum_fps_target:if cfg!(windows){val("minimum_fps_target").parse().unwrap_or(-1.)}else{0.},
+                            capture:if cfg!(windows){val("capture").into()}else{"auto".into()},hevc_mode:val("hevc_mode").parse().unwrap_or(255),av1_mode:val("av1_mode").parse().unwrap_or(255),encoder: val("encoder").into(),adapter_name:val("adapter_name").into(),minimum_fps_target:if cfg!(windows){val("minimum_fps_target").parse().unwrap_or(-1.)}else{0.},
                             preset: val("sw_preset").into(),
                             tune: val("sw_tune").into(),
                             keyboard: f.contains_key("keyboard"),
@@ -737,11 +755,19 @@ impl Admin {
         };
         let title = match path {
             "/" => {
+                let service = if self.state.lock().unwrap().listeners.is_empty() {
+                    "Streaming listeners unavailable. <a href='/config'>Review listener settings and restart the host</a>"
+                } else {
+                    "Host listeners ready"
+                };
                 body += &format!(
-                    "<section><h2>{}</h2><p>Host listeners ready · Rust host {}</p><a href='/pin'>Pair a device</a></section>",
+                    "<section><h2>{}</h2><p>{service} · Rust host {}</p></section>",
                     esc(&self.name),
                     env!("CARGO_PKG_VERSION")
                 );
+                if !self.state.lock().unwrap().listeners.is_empty() {
+                    body += "<p><a href='/pin'>Pair a device</a></p>";
+                }
                 body += &format!(
                     "<p>Active application sessions: {}</p>",
                     self.state.lock().unwrap().launches.active_count()
@@ -768,17 +794,32 @@ impl Admin {
                         esc(&device.address),
                         end.saturating_duration_since(Instant::now()).as_secs()
                     );
+                    let decline =
+                        esc(self
+                            .locale
+                            .text("pin", "cancel_pairing", "Decline selected device"));
                     panels += &format!(
-                        "<form class=pin-panel id=pin-{id} method=post><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>Decline selected device</button></form>"
+                        "<form class=pin-panel id=pin-{id} method=post><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>{decline}</button></form>"
                     );
                     styles +=
                         &format!("main:has(#request-{id}:checked) #pin-{id}{{display:block}}");
                 }
                 if rows.is_empty() {
-                    body += "<p>No pending requests. Start pairing in Moonlight, then refresh.</p>";
-                } else {
                     body += &format!(
-                        "<style>{styles}</style><fieldset><legend>Choose a pending device</legend>{rows}</fieldset>{panels}"
+                        "<p>{}</p>",
+                        esc(self.locale.text(
+                            "pin",
+                            "no_pending_pairings",
+                            "No pending requests. Start pairing in Moonlight, then refresh."
+                        ))
+                    );
+                } else {
+                    let choose =
+                        esc(self
+                            .locale
+                            .text("pin", "select_pairing", "Choose a pending device"));
+                    body += &format!(
+                        "<style>{styles}</style><fieldset><legend>{choose}</legend>{rows}</fieldset>{panels}"
                     );
                 }
                 body += "<p><a href='/pin'>Refresh requests</a></p>";
@@ -824,8 +865,12 @@ impl Admin {
                 let st = self.state.lock().unwrap();
                 let catalog = &st.launches.catalog;
                 let query = val("q").to_lowercase();
+                let search_label =
+                    esc(self
+                        .locale
+                        .text("apps", "search_placeholder", "Search applications"));
                 body += &format!(
-                    "<form method=get><label>Search applications<input type=search name=q value='{}'></label><button>Search</button></form>",
+                    "<form method=get><label>{search_label}<input type=search name=q value='{}'></label><button>Search</button></form>",
                     esc(val("q"))
                 );
                 if !catalog
@@ -835,8 +880,16 @@ impl Admin {
                 {
                     body += "<p>No matching applications.</p>";
                 }
+                let add = esc(self.locale.text("apps", "add_new", "Add application"));
+                let edit = esc(self.locale.text("apps", "edit", "Edit application"));
+                let delete = esc(self
+                    .locale
+                    .text("apps", "delete_title", "Delete application"));
                 let editor = |id, app| {
-                    crate::app_editor::editor(&crate::app_editor::draft(id, catalog.revision, app))
+                    crate::app_editor::editor(
+                        &crate::app_editor::draft(id, catalog.revision, app),
+                        &self.locale,
+                    )
                 };
                 for (id, app) in &catalog.entries {
                     if !app.name.to_lowercase().contains(&query) {
@@ -875,7 +928,7 @@ impl Admin {
                         format!("<img alt='' width=80 src='/covers/{id}'>")
                     };
                     body += &format!(
-                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Upload cover</summary><form method=post enctype=multipart/form-data action=/cover-upload/{id}/{}><label>PNG cover file (up to 4 MiB)<input required type=file accept=image/png name=cover></label><button>Upload PNG</button></form>{library}</details><details><summary>Delete application</summary>{}</details></section>",
+                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>{edit}</summary>{}</details><details><summary>Upload cover</summary><form method=post enctype=multipart/form-data action=/cover-upload/{id}/{}><label>PNG cover file (up to 4 MiB)<input required type=file accept=image/png name=cover></label><button>Upload PNG</button></form>{library}</details><details><summary>{delete}</summary>{}</details></section>",
                         esc(&app.name),
                         editor(Some(*id), app),
                         catalog.revision,
@@ -890,7 +943,7 @@ impl Admin {
                     );
                 }
                 body += &format!(
-                    "<section><details><summary>Add application</summary>{}</details></section>",
+                    "<section><details><summary>{add}</summary>{}</details></section>",
                     editor(
                         None,
                         &crate::catalog::App {
@@ -920,10 +973,11 @@ impl Admin {
                     "<form method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
                     esc(val("q"))
                 );
-                let unavailable = crate::capabilities::settings(&search, cfg!(windows));
+                let unavailable =
+                    crate::capabilities::settings(&search, cfg!(windows), &self.locale);
                 if !search.is_empty() {
                     let mut found = 0;
-                    for (key, label, section) in [
+                    let mut controls = vec![
                         ("sunshine_name", "Discovery hostname", "hostname"),
                         ("external_ip", "Advertised external IP", "external_ip"),
                         ("pkey", "Host private key filename", "pkey"),
@@ -971,45 +1025,50 @@ impl Admin {
                         ("fec_percentage", "Video FEC redundancy", "fec_percentage"),
                         ("packetsize", "Maximum packet size", "packetsize"),
                         ("ping_timeout", "Media ping timeout", "ping_timeout"),
-                    ] {
-                        if key.contains(&search) || label.to_lowercase().contains(&search) {
-                            body += &format!("<p><a href='#{section}'>{label} ({key})</a></p>");
-                            found += 1;
+                    ];
+                    if cfg!(windows) {
+                        controls.extend([
+                            ("capture", "Capture method", "capture"),
+                            (
+                                "always_send_scancodes",
+                                "Native keyboard scan codes",
+                                "always_send_scancodes",
+                            ),
+                            (
+                                "minimum_fps_target",
+                                "Minimum owned-window frame rate",
+                                "minimum_fps_target",
+                            ),
+                            ("adapter_name", "Graphics adapter", "adapter_name"),
+                            (
+                                "high_resolution_scrolling",
+                                "High-resolution scrolling",
+                                "high_resolution_scrolling",
+                            ),
+                            ("qp", "Constant-QP quantizer", "qp"),
+                        ]);
+                        controls.extend(
+                            crate::preferences::AMD_OPTIONS
+                                .iter()
+                                .map(|(key, _, _)| (*key, *key, *key)),
+                        );
+                    }
+                    for &(id, available) in crate::codec::vendors() {
+                        if available {
+                            controls.extend(
+                                crate::hardware::keys(id).iter().map(|&key| (key, key, key)),
+                            );
                         }
                     }
-                    if cfg!(windows) {
-                        if "always_send_scancodes".contains(&search)
-                            || "native keyboard scan codes".contains(&search)
+                    for (key, english, section) in controls {
+                        let label = self.locale.text("config", key, english);
+                        if [key, english, label]
+                            .iter()
+                            .any(|v| v.to_lowercase().contains(&search))
                         {
-                            body += "<p><a href='#always_send_scancodes'>Native keyboard scan codes</a></p>";
+                            body +=
+                                &format!("<p><a href='#{section}'>{} ({key})</a></p>", esc(label));
                             found += 1;
-                        }
-                        if "minimum_fps_target".contains(&search)
-                            || "minimum frame rate".contains(&search)
-                        {
-                            body += "<p><a href='#minimum_fps_target'>Minimum owned-window frame rate</a></p>";
-                            found += 1;
-                        }
-                        if "adapter_name".contains(&search) || "graphics adapter".contains(&search)
-                        {
-                            body += "<p><a href='#adapter_name'>Graphics adapter</a></p>";
-                            found += 1;
-                        }
-                        if "high_resolution_scrolling".contains(&search)
-                            || "high-resolution scrolling".contains(&search)
-                        {
-                            body += "<p><a href='#high_resolution_scrolling'>High-resolution scrolling</a></p>";
-                            found += 1;
-                        }
-                        if "qp".contains(&search) || "constant quantizer".contains(&search) {
-                            body += "<p><a href='#qp'>Constant-QP quantizer (qp)</a></p>";
-                            found += 1;
-                        }
-                        for (key, _, _) in crate::preferences::AMD_OPTIONS {
-                            if key.contains(&search) {
-                                body += &format!("<p><a href='#{key}'>{key}</a></p>");
-                                found += 1;
-                            }
                         }
                     }
                     if found == 0 && unavailable.is_empty() {
@@ -1090,7 +1149,7 @@ impl Admin {
                         ))
                         .collect::<String>()
                 );
-                general += "<h2>Software video formats</h2><p>Automatic and software encoder selection support 8-bit 4:2:0 HEVC and AV1. Restart tests each selected format. Diagnostics shows which formats the host advertises.</p>";
+                general += "<h2>Software video formats</h2><p>Software and AMD AMF can provide 8-bit 4:2:0 HEVC and AV1. Restart tests each selected format. Diagnostics shows which formats the host advertises.</p>";
                 for (key, label, value) in [
                     ("hevc_mode", "HEVC support", saved.current.hevc_mode),
                     ("av1_mode", "AV1 support", saved.current.av1_mode),
@@ -1114,6 +1173,33 @@ impl Admin {
                 );
                 #[cfg(windows)]
                 {
+                    let has_monitor = crate::preferences::pattern_monitor();
+                    let capture_label = setting_label("capture", "Capture method");
+                    general += &format!(
+                        "<label for=capture>{capture_label}</label><select id=capture name=capture>"
+                    );
+                    for (id, label) in [
+                        ("auto", "Automatic"),
+                        ("wgc", "Windows.Graphics.Capture"),
+                        ("ddx", "Desktop Duplication (isolated pattern monitor)"),
+                    ] {
+                        let enabled = id != "ddx" || has_monitor;
+                        // A saved monitor preference can be replaced after moving to a window-only profile.
+                        general += &format!(
+                            "<option value='{id}' {} {}>{label}</option>",
+                            if id == saved.current.capture {
+                                "selected"
+                            } else {
+                                ""
+                            },
+                            if enabled || id == saved.current.capture {
+                                ""
+                            } else {
+                                "disabled"
+                            }
+                        );
+                    }
+                    general += "</select><p>Window capture stays within the launched application. Desktop Duplication requires a launcher-provided pattern monitor.</p>";
                     general += "<h2>Capture device</h2><label>Graphics adapter<select id=adapter_name name=adapter_name><option value=''>Automatic</option>";
                     let available = crate::preferences::adapters().unwrap_or_default();
                     if !saved.current.adapter_name.is_empty()
@@ -1171,7 +1257,7 @@ impl Admin {
                             "<details>"
                         },
                     );
-                    amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when H.264 AMF is selected and the encoder can start.</p>");
+                    amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when AMD AMF is selected. Entropy coding applies to H.264. VBAQ and maximum access unit size apply to H.264 and HEVC.</p>");
                     amd += &format!(
                         "<label>Constant-QP quantizer (0–51)<input id=qp type=number name=qp min=0 max=51 value={}></label><p>Applies when AMF rate control is cqp.</p>",
                         saved.current.qp
@@ -1200,6 +1286,73 @@ impl Admin {
                     }
                     amd.push_str("</details>");
                 }
+                let mut encoders = vec!["auto", "software"];
+                if cfg!(windows) {
+                    encoders.push("amdvce");
+                }
+                for &(id, available) in crate::codec::vendors() {
+                    if available || saved.current.encoder == id {
+                        encoders.push(id);
+                    }
+                    if !available {
+                        continue;
+                    }
+                    let header = if id == "nvenc" {
+                        "NVIDIA NVENC"
+                    } else {
+                        "Intel Quick Sync"
+                    };
+                    amd += &format!("<details><summary>{header}</summary>");
+                    let hw = &saved.current.hardware;
+                    for &key in crate::hardware::keys(id) {
+                        let label = setting_label(key, crate::capabilities::label(key));
+                        amd += &format!("<label for='{key}'>{label}</label>");
+                        match key {
+                            "nvenc_preset" => {
+                                amd += &format!(
+                                    "<input id={key} name={key} type=number min=1 max=7 value={}>",
+                                    hw.nvenc_preset
+                                )
+                            }
+                            "nvenc_vbv_increase" => {
+                                amd += &format!(
+                                    "<input id={key} name={key} type=number min=0 max=400 value={}>",
+                                    hw.nvenc_vbv_increase
+                                )
+                            }
+                            "nvenc_spatial_aq" | "nvenc_h264_cavlc" | "qsv_slow_hevc" => {
+                                let checked = if key == "nvenc_spatial_aq" {
+                                    hw.nvenc_spatial_aq
+                                } else if key == "qsv_slow_hevc" {
+                                    hw.qsv_slow_hevc
+                                } else {
+                                    hw.nvenc_h264_cavlc
+                                };
+                                amd += &format!(
+                                    "<input id={key} name={key} type=checkbox {}>",
+                                    if checked { "checked" } else { "" }
+                                );
+                            }
+                            _ => {
+                                let (items, selected) = match key {
+                                    "qsv_preset" => {
+                                        (crate::hardware::INTEL_PRESETS, &hw.qsv_preset)
+                                    }
+                                    "nvenc_split_encode" => {
+                                        (crate::hardware::SPLITS, &hw.nvenc_split_encode)
+                                    }
+                                    "qsv_coder" => (crate::hardware::INTEL_CODERS, &hw.qsv_coder),
+                                    _ => (crate::hardware::PASSES, &hw.nvenc_twopass),
+                                };
+                                amd += &format!(
+                                    "<select id={key} name={key}>{}</select>",
+                                    options(items, selected)
+                                );
+                            }
+                        }
+                    }
+                    amd += "</details>";
+                }
                 let input_label = setting_label("category_input", "Input");
                 let software_label = setting_label("category_software_encoder", "Software encoder");
                 let network_label = setting_label("category_network", "Network");
@@ -1225,14 +1378,7 @@ impl Admin {
                     saved.current.ping_timeout,
                     saved.current.max_bitrate,
                     saved.current.min_threads,
-                    options(
-                        if cfg!(windows) {
-                            &["auto", "software", "amdvce"]
-                        } else {
-                            &["auto", "software"]
-                        },
-                        &saved.current.encoder
-                    )
+                    options(&encoders, &saved.current.encoder)
                 );
                 if saved.previous.is_some() {
                     body += &form(
@@ -1278,7 +1424,12 @@ impl Admin {
             }
             "/troubleshooting" => {
                 let st = self.state.lock().unwrap();
-                let mut formats = vec!["H.264"];
+                let mut formats = vec![];
+                if !st.launches.codecs.h264_unavailable {
+                    formats.push("H.264");
+                } else {
+                    body += "<p>Selected hardware encoder could not produce H.264.</p>";
+                }
                 if st.launches.codecs.hevc {
                     formats.push("HEVC (8-bit SDR)");
                 }
@@ -1287,10 +1438,16 @@ impl Admin {
                 }
                 body += &format!(
                     "<section><h2>Advertised video formats</h2><p>{}</p></section>",
-                    formats.join(", ")
+                    if st.listeners.is_empty() {
+                        "Streaming is offline.".into()
+                    } else if formats.is_empty() {
+                        "No video formats available.".into()
+                    } else {
+                        formats.join(", ")
+                    }
                 );
                 let port = st.launches.media.network.base(self.port);
-                let bound = st
+                let mut bound = st
                     .listeners
                     .iter()
                     .filter_map(|(s, _)| s.local_addr().ok())
@@ -1298,8 +1455,13 @@ impl Admin {
                     .collect::<Vec<_>>()
                     .join(", ");
                 drop(st);
+                if bound.is_empty() {
+                    bound =
+                        "Streaming is offline. The requested listener group could not be reserved."
+                            .into();
+                }
                 body += &format!(
-                    "<section><h2>Loopback listeners</h2><p>{bound}</p><p>Discovery {} · TLS {} · RTSP {}</p><p>Configured FFmpeg file: {}</p></section>",
+                    "<section><h2>Loopback listeners</h2><p>{bound}</p><p>Configured ports · Discovery {} · TLS {} · RTSP {}</p><p>Configured FFmpeg file: {}</p></section>",
                     port,
                     port - 5,
                     port + 21,

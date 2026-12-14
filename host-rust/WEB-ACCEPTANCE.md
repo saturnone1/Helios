@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.7 legacy option inventory
+## RC.8 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -49,7 +49,7 @@ Source: `src_assets/common/assets/web/configs/config_tabs.json`. The rows below 
 | av | `max_bitrate`, `stream_audio`, `adapter_name`, `minimum_fps_target` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping` |
 | network | `ping_timeout`, `packetsize`, `external_ip`, `address_family`, `bind_address`, `port` | `upnp`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
 | files | `file_apps`, `log_path`, `credentials_file`, `cert`, `pkey`, `file_state` | — |
-| advanced | `min_threads`, `encoder`, `fec_percentage`, `qp`, `hevc_mode`, `av1_mode` | `capture`, `fp16_sdr_gamma_encoded` |
+| advanced | `min_threads`, `encoder`, `fec_percentage`, `qp`, `hevc_mode`, `av1_mode`, `capture` | `fp16_sdr_gamma_encoded` |
 | nv | — | `nvenc_preset`, `nvenc_twopass`, `nvenc_spatial_aq`, `nvenc_vbv_increase`, `nvenc_realtime_hags`, `nvenc_split_encode`, `nvenc_latency_over_power`, `nvenc_opengl_vulkan_on_dxgi`, `nvenc_h264_cavlc` |
 | qsv | — | `qsv_preset`, `qsv_coder`, `qsv_slow_hevc` |
 | amd | `amd_usage`, `amd_rc`, `amd_enforce_hrd`, `amd_max_au_size`, `amd_quality`, `amd_preanalysis`, `amd_vbaq`, `amd_coder` | — |
@@ -191,3 +191,28 @@ The staged browser run verified both codec probes and decoded captures, rejectio
 | payload/Sunshine-Operator.exe | 607D2A23E72574684228B70915F54B27F0CC3580D3097B4AD7930195770A2C7B |
 | payload/sunshine-host.exe | 4871F91AE4F7B58898C3BF73C02ABDD8BF601BEC19CD24FB20AF71AA3A93D5D6 |
 | SHA256SUMS | 31EDBDCBE3186C56C84D17E41155BA50333F2AD0A93575367DDFC56EB1348DB4 |
+
+## Candidate 0.1.0-web-rc.8
+
+**45 of 104 baseline settings have a Rust-backed control verified on the Windows fixture.** The new row is `capture`, verified for the Windows.Graphics.Capture owned-window path. Of the other 59 rows, nine have a Rust configuration, persistence and encoder command implementation awaiting positive vendor-device verification. They remain in the outstanding column.
+
+| Subsystem | Verified result | Outstanding evidence |
+|---|---|---|
+| Windows capture | The browser selected WGC, restarted the host, and the paired client received the owned application's video. The saved WGC choice uses the application HWND. The Desktop Duplication selector was unavailable in this profile. | `ddx` produces an FFmpeg desktop-duplication graph only for a launcher-designated, pattern-gated monitor. Rust tests verify graph selection and reject window-only or unguarded scopes. An isolated real monitor and full-surface pattern are required for positive acquisition. |
+| AMD AMF | The Windows fixture encoded H.264, HEVC and AV1 with AMF. The paired file receiver recorded HEVC and AV1, the captured files decoded with their explicit FFmpeg demuxers, and diagnostics identified the active encoder. | These are 8-bit 4:2:0 SDR streams. End-to-end HDR/10-bit needs a suitable source, color metadata, encoder and display. The file-sink fixture described for RC.7 selected the alternate formats. Stock interactive-client playback remains unverified. |
+| NVIDIA NVENC | Rust validation and command tests cover preset, two-pass, spatial AQ, VBV increase, H.264 entropy coder and HEVC/AV1 split encoding. Saved vendor preferences round-trip and roll back in disposable Rust profile tests. | The local FFmpeg could not load `nvEncodeAPI64.dll`. The browser withheld the hardware choices and the host rejected explicit selection. A positive NVIDIA run must verify each option and record its effective stream on a compatible device. |
+| Intel Quick Sync | Rust validation and command tests cover preset, H.264 entropy coder and the alternate HEVC low-power setting. The host attempts the slower HEVC path only if enabled and the first probe fails. | Creating an Intel MFX session returned -9 on this fixture. Positive encode, fallback selection and paired playback need a compatible Intel device. |
+| Service recovery | With a protocol port occupied before cold launch, authenticated management remained available. Home and Diagnostics reported streaming offline. Restart failed while the port was occupied. After release, the same browser restarted the host and verified discovery. | An occupied management port still prevents that management endpoint from starting. |
+| Operator translations | Korean search located an active codec control and an unavailable vendor setting. The browser opened the translated application editor and edited its name field. English restoration, focus and responsive rendering were exercised. | The PIN empty state, request selection and cancellation can use existing catalog messages. Unmapped operator descriptions remain English. |
+
+Positive driver, managed login session, dedicated audio sink, display reconfiguration, portal, macOS and Linux verification still require their corresponding disposable fixtures. Driver-wide NVENC policy flags have no backend here. This release does not enable desktop duplication through the ordinary application capture path.
+
+The staged browser suite used the compiled launcher with URL-only delivery and a disposable profile. It completed setup during the cold-start conflict, recovered streaming in the same browser, and the launcher exited with code zero after authenticated shutdown. Enrollment, scoped grants and revocation, stale PIN rejection, keyboard focus and 390/1280-pixel layouts passed. Independent RC.8 installation and rollback remain pending.
+
+Stage directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.8`. The adjacent manifest covers 17 payload files.
+
+| Artifact | SHA-256 |
+|---|---|
+| payload/Sunshine-Operator.exe | 4328FAFC472BEE643238A37A8FCBC7526B9182B443DA5DF2A8D54C54F2C307D9 |
+| payload/sunshine-host.exe | 7E0AA5286769AECCAE2419FA2AF7E0B883A8D49AD24B04B73F5B09EB0C06B68D |
+| SHA256SUMS | 5F3964E73879727FDFD2BDBD3EC068234D9BF67F0BA01E1F709F74709F400283 |

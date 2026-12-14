@@ -69,17 +69,41 @@ async function verifyCadence(exe) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "sun105-"));
   const base = await ports(),
     pass = randomBytes(24).toString("hex");
+  // Own one protocol socket before this disposable host starts. Management must remain usable.
+  const coldConflict = net.createServer();
+  await new Promise((ok, fail) =>
+    coldConflict.once("error", fail).listen(base, "127.0.0.1", ok)
+  );
+  const launcher = process.env.SUNSHINE_TEST_LAUNCHER;
   const host = spawn(
-    path.resolve(process.argv[2]),
-    ["--web", root, String(base)],
-    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+    launcher || path.resolve(process.argv[2]),
+    launcher ? [root, String(base)] : ["--web", root, String(base)],
+    {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, SUNSHINE_BROWSER_URL_ONLY: "1" },
+    }
   );
   let browser;
   try {
     const ready = new Promise((ok, fail) => {
-      host.once("exit", (code) => fail(Error("Host exited " + code)));
+      const timer = setTimeout(
+        () => fail(Error("Timed out waiting for management readiness")),
+        15000
+      );
+      host.once("exit", (code) => {
+        clearTimeout(timer);
+        fail(Error("Host exited " + code));
+      });
       host.stdout.on("data", (d) => {
-        if (d.toString().includes("ready ")) ok();
+        if (
+          d
+            .toString()
+            .includes(launcher ? "open-sunshine.html" : "management-only ready")
+        ) {
+          clearTimeout(timer);
+          ok();
+        }
       });
       host.stderr.on("data", () => {});
     });
@@ -114,6 +138,31 @@ async function verifyCadence(exe) {
       await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
     }
     await login();
+    await page
+      .getByText("Streaming listeners unavailable.", { exact: false })
+      .waitFor();
+    await page.goto(address + "/troubleshooting");
+    await page
+      .getByText(
+        "Streaming is offline. The requested listener group could not be reserved."
+      )
+      .waitFor();
+    await page.goto(address + "/config");
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page
+      .getByText("Restart could not reserve", { exact: false })
+      .waitFor();
+    await new Promise((ok) => coldConflict.close(ok));
+    await page.goto(address + "/config");
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page.waitForTimeout(650);
+    await login();
+    await page.getByText("Host listeners ready", { exact: false }).waitFor();
+    const recovered = await fetch("http://127.0.0.1:" + base + "/serverinfo");
+    assert.match(await recovered.text(), /<ServerCodecModeSupport>1</);
+    console.log(
+      "PASS cold-start conflict, authenticated management-only recovery and discovery"
+    );
     const post = async (p, url, fields) => {
       const tab = await p.context().newPage();
       await tab.goto(address);
@@ -229,6 +278,36 @@ async function verifyCadence(exe) {
       await page.waitForTimeout(650);
       await login();
     };
+    if (process.env.SUNSHINE_TEST_NO_NV_QSV) {
+      for (const [backend, key] of [
+        ["nvenc", "nvenc_preset"],
+        ["quicksync", "qsv_coder"],
+      ]) {
+        assert.equal(
+          await page
+            .locator('#encoder option[value="' + backend + '"]')
+            .count(),
+          0
+        );
+        assert.equal(await page.locator("#" + key).count(), 0);
+        const media = await page
+          .locator("form")
+          .filter({ has: page.locator("#encoder") })
+          .evaluate((form) => Object.fromEntries(new FormData(form)));
+        assert.equal(
+          await post(page, "/config", {
+            ...media,
+            action: "media",
+            encoder: backend,
+          }),
+          409
+        );
+      }
+      assert.equal(await page.locator("#encoder").inputValue(), "auto");
+      console.log(
+        "PASS unavailable NVENC and Quick Sync choices withheld and rejected on save"
+      );
+    }
     await page.locator("#locale").selectOption("ko");
     await page.getByRole("button", { name: "Save stream settings" }).click();
     await page.getByRole("button", { name: "Restart host" }).click();
@@ -244,6 +323,26 @@ async function verifyCadence(exe) {
       .getByRole("heading", { name: korean.navbar.configuration, exact: true })
       .waitFor();
     assert.equal(await page.locator("#locale").inputValue(), "ko");
+    for (const key of ["hevc_mode", "nvenc_preset"]) {
+      await page.goto(
+        address + "/config?q=" + encodeURIComponent(korean.config[key])
+      );
+      const match =
+        key === "hevc_mode"
+          ? page.locator("a[href='#hevc_mode']")
+          : page.locator("li").filter({ hasText: "nvenc_preset" });
+      assert((await match.innerText()).includes(korean.config[key]));
+    }
+    await page.goto(address + "/apps");
+    await page.getByText(korean.apps.add_new, { exact: true }).click();
+    await page
+      .getByRole("textbox", { name: korean.apps.app_name, exact: true })
+      .fill("Korean form fixture");
+    assert.equal(
+      await page.locator("input[name=name]:visible").inputValue(),
+      "Korean form fixture"
+    );
+    await page.goto(address + "/config");
     await page.getByLabel(korean.config.hevc_mode, { exact: true }).focus();
     assert.equal(await page.locator(":focus").getAttribute("id"), "hevc_mode");
     for (const width of [390, 1280]) {
@@ -424,6 +523,8 @@ async function verifyCadence(exe) {
     await page.getByLabel("Advertised external IP").fill("192.0.2.7");
     await page.getByLabel("High-resolution scrolling").uncheck();
     await page.getByLabel("Include native keyboard scan codes").check();
+    assert(await page.locator("#capture option[value=ddx]").isDisabled());
+    await page.locator("#capture").selectOption("wgc");
     await page.getByLabel("Minimum owned-window frame rate").fill("12");
     const adapter = await page
       .locator("#adapter_name option")
@@ -683,6 +784,14 @@ async function verifyCadence(exe) {
             await fs.readFile(path.join(root, "captured-output.txt"), "utf8")
           )
         );
+        await page.goto(
+          address + "/troubleshooting?q=Windows.Graphics.Capture"
+        );
+        assert(
+          (await page.locator("main").innerText()).includes(
+            "Windows.Graphics.Capture selected"
+          )
+        );
         await page.goto(address + "/troubleshooting?q=WGC");
         assert((await page.locator("main").innerText()).includes(adapter));
         await page.goto(address + "/troubleshooting?q=FEC");
@@ -775,7 +884,9 @@ async function verifyCadence(exe) {
       if (process.env.SUNSHINE_TEST_CODEC_CLIENT) {
         await page.goto(address + "/config");
         const priorEncoder = await page.locator("#encoder").inputValue();
-        await page.locator("#encoder").selectOption("software");
+        await page
+          .locator("#encoder")
+          .selectOption(process.env.SUNSHINE_TEST_AMF ? "amdvce" : "software");
         await page.locator("#hevc_mode").selectOption("0");
         await page.locator("#av1_mode").selectOption("2");
         await page.locator("#stream_audio").check();
@@ -836,6 +947,19 @@ async function verifyCadence(exe) {
             { windowsHide: true }
           );
           assert.equal(decoded.length, 256);
+          const encoder = process.env.SUNSHINE_TEST_AMF
+            ? format === "1"
+              ? "hevc_amf"
+              : "av1_amf"
+            : format === "1"
+            ? "libx265"
+            : "libsvtav1";
+          await page.goto(address + "/troubleshooting?q=" + encoder);
+          assert(
+            (await page.locator("main").innerText()).includes(
+              "Video encoder " + encoder
+            )
+          );
           await page.waitForTimeout(2400);
         }
         await page.goto(address + "/config");
@@ -1042,6 +1166,25 @@ async function verifyCadence(exe) {
       await post(page, "/config", { action: "save", name: "Denied" }),
       403
     );
+    if (launcher) {
+      await login();
+      await page.goto(address + "/stop");
+      const stopped = new Promise((ok, fail) => {
+        const timer = setTimeout(
+          () => fail(Error("Launcher did not quit")),
+          10000
+        );
+        host.once("exit", (code) => {
+          clearTimeout(timer);
+          ok(code);
+        });
+      });
+      await page.getByRole("button", { name: "Stop host" }).click();
+      assert.equal(await stopped, 0);
+      console.log(
+        "PASS staged launcher delivered recovery URL and exited after authenticated shutdown"
+      );
+    }
     if (process.env.SUNSHINE_TEST_CLIENT)
       console.log(
         "PASS enrolled Rust client, paired app list, disable/enable and unpair"
@@ -1052,10 +1195,17 @@ async function verifyCadence(exe) {
       "PASS browser setup, authentication, navigation, two pending selections, stale refusal, focus, responsive layout, save/restart readiness, logout"
     );
   } finally {
+    if (coldConflict.listening)
+      await new Promise((ok) => coldConflict.close(ok));
     if (browser) await browser.close();
     if (host.exitCode === null) {
       const ended = new Promise((ok) => host.once("exit", ok));
-      host.kill();
+      if (launcher)
+        execFileSync("taskkill", ["/PID", String(host.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      else host.kill();
       await ended;
     }
     await fs.rm(root, { recursive: true, force: true });

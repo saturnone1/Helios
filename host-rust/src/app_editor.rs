@@ -74,8 +74,16 @@ fn hidden(key: &str, value: &str) -> String {
     format!("<input type=hidden name='{key}' value='{}'>", esc(value))
 }
 /// Render the same editor for a saved definition, a new app, and a returned file selection.
-pub fn editor(f: &Fields) -> String {
+pub fn editor(f: &Fields, locale: &crate::locale::Catalog) -> String {
     let val = |k: &str| esc(f.get(k).map(String::as_str).unwrap_or(""));
+    let app_label = |key: &str, english: &str| esc(locale.text("apps", key, english));
+    let name = app_label("app_name", "Name");
+    let save = esc(locale.text("_common", "save", "Save application"));
+    let browse = esc(locale.text("_common", "browse", "Browse"));
+    let wait = app_label("wait_all", "Wait for all application processes");
+    let output = app_label("output_name", "Application output file");
+    let prep = app_label("cmd_prep_name", "Preparation commands");
+    let detached = app_label("detached_cmds", "Companion commands");
     let mut body = String::from("<form method=post action=/apps>");
     for k in ["id", "revision"] {
         if let Some(v) = f.get(k) {
@@ -83,23 +91,27 @@ pub fn editor(f: &Fields) -> String {
         }
     }
     body += &format!(
-        "<label>Name<input required maxlength=128 name=name value='{}'></label>",
+        "<label>{name}<input required maxlength=128 name=name value='{}'></label>",
         val("name")
     );
     for (key, label) in [
         ("program", "Executable"),
-        ("directory", "Working folder"),
-        ("cover", "Local PNG cover"),
+        (
+            "directory",
+            locale.text("apps", "working_dir", "Working folder"),
+        ),
+        ("cover", locale.text("apps", "image", "Local PNG cover")),
     ] {
+        let label = esc(label);
         body += &format!(
-            "<label>{label}<input {} name='{key}' value='{}'></label><button type=submit formaction='/browse/{key}' formnovalidate>Browse {label}</button>",
+            "<label>{label}<input {} name='{key}' value='{}'></label><button type=submit formaction='/browse/{key}' formnovalidate>{browse} {label}</button>",
             if key == "program" { "required" } else { "" },
             val(key)
         );
     }
     if cfg!(windows) {
         body += &format!(
-            "<details><summary>Application lifetime</summary><label><input type=checkbox name=wait_all {}> Wait for all application processes</label><label><input type=checkbox name=auto_detach {}> Continue after a launcher exits successfully within five seconds</label><label>Graceful exit timeout (seconds)<input type=number name=exit_timeout min=0 max=30 value='{}'></label><p>Only windows in this application’s process group can be selected. Zero closes the group immediately.</p></details>",
+            "<details><summary>Application lifetime</summary><label><input type=checkbox name=wait_all {}> {wait}</label><label><input type=checkbox name=auto_detach {}> Continue after a launcher exits successfully within five seconds</label><label>Graceful exit timeout (seconds)<input type=number name=exit_timeout min=0 max=30 value='{}'></label><p>Only windows in this application’s process group can be selected. Zero closes the group immediately.</p></details>",
             if f.contains_key("wait_all") {
                 "checked"
             } else {
@@ -114,7 +126,7 @@ pub fn editor(f: &Fields) -> String {
         );
     }
     body += &format!(
-        "<label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Application output file<input name=output value='{}'></label><label><input type=checkbox name=exclude_global {}> Exclude global preparation commands</label><details><summary>Preparation commands</summary><p>Enter one JSON argument array per line. Up to four steps share five seconds. Cleanup runs in reverse order.</p><label>Before launch<textarea name=prepare>{}</textarea></label><label>Cleanup commands<textarea name=undo>{}</textarea></label></details><label>Companion commands<textarea name=detached>{}</textarea></label><p>One JSON argument array per line. Companions stay open after playback and close when this host stops.</p><button type=submit>Save application</button></form>",
+        "<label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>{output}<input name=output value='{}'></label><label><input type=checkbox name=exclude_global {}> Exclude global preparation commands</label><details><summary>{prep}</summary><p>Enter one JSON argument array per line. Up to four steps share five seconds. Cleanup runs in reverse order.</p><label>Before launch<textarea name=prepare>{}</textarea></label><label>Cleanup commands<textarea name=undo>{}</textarea></label></details><label>{detached}<textarea name=detached>{}</textarea></label><p>One JSON argument array per line. Companions stay open after playback and close when this host stops.</p><button type=submit>{save}</button></form>",
         val("args"),
         val("output"),
         if f.contains_key("exclude_global") {
@@ -195,7 +207,12 @@ fn eligible(path: &Path, key: &str) -> bool {
     }
 }
 /// Navigate or select a path using POST bodies, returning an editable draft before committing.
-pub fn browse(key: &str, f: &Fields, profile: &Path) -> io::Result<String> {
+pub fn browse(
+    key: &str,
+    f: &Fields,
+    profile: &Path,
+    locale: &crate::locale::Catalog,
+) -> io::Result<String> {
     if !matches!(key, "program" | "directory" | "cover") {
         return Err(io::Error::other("Unknown selection"));
     }
@@ -205,7 +222,7 @@ pub fn browse(key: &str, f: &Fields, profile: &Path) -> io::Result<String> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     if f.contains_key("back") {
-        return Ok(editor(&draft));
+        return Ok(editor(&draft, locale));
     }
     let absolute_profile = std::path::absolute(profile)?;
     if let Some(v) = f.get("pick") {
@@ -215,7 +232,7 @@ pub fn browse(key: &str, f: &Fields, profile: &Path) -> io::Result<String> {
             return Err(io::Error::other("Selection is unavailable."));
         }
         draft.insert(key.into(), v.clone());
-        return Ok(editor(&draft));
+        return Ok(editor(&draft, locale));
     }
     let folder = f
         .get("go")

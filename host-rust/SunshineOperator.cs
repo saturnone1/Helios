@@ -170,7 +170,7 @@ public sealed class SunshineOperator {
                 bool opened = false;
                 while ((line = host.StandardOutput.ReadLine()) != null) {
                     if (line.StartsWith("management ")) address = line.Substring(11);
-                    if (!opened && line.StartsWith("ready ") && address != null) {
+                    if (!opened && (line.StartsWith("ready ") || line == "management-only ready") && address != null) {
                         var setup = Path.Combine(profile, "open-sunshine.html");
                         try {
                             var target = File.Exists(setup) ? setup : address;

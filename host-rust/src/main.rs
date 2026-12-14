@@ -8,6 +8,7 @@ mod events;
 #[cfg(windows)]
 mod frame_pacer;
 mod granted;
+mod hardware;
 mod launch;
 #[cfg(windows)]
 mod lifetime;
@@ -532,7 +533,21 @@ fn run(
         vec![std::net::IpAddr::V4(fixture_ip)]
     };
     let bind = ips[0];
-    let listeners = network::reserve(reserved, &ips, port)?;
+    let listeners = match network::reserve(reserved, &ips, port) {
+        Ok(sockets) => sockets,
+        Err(e)
+            if web
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::AddrInUse
+                        | io::ErrorKind::AddrNotAvailable
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+        {
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
     reserved.clear();
     let pairing = Arc::new(Mutex::new(Pairing::open(Path::new(&args[1]), &media)?));
     let state = Arc::new(Mutex::new(State {
@@ -701,11 +716,17 @@ fn run(
             control.lock().unwrap().stop();
         });
     }
-    events::record("Host listeners ready", None);
-    println!(
-        "ready {bind}:{port} rtsp {} host={hostname:?}; enter help for commands",
-        port + 21
-    );
+    if listeners.is_empty() {
+        events::record("Streaming listeners unavailable; management is ready", None);
+        println!("management-only ready");
+    } else {
+        events::record("Host listeners ready", None);
+        println!(
+            "ready {} rtsp {} host={hostname:?}; enter help for commands",
+            std::net::SocketAddr::new(bind, port),
+            port + 21
+        );
+    }
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stopping {
         pairing.lock().unwrap().expire();

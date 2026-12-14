@@ -23,6 +23,8 @@ pub const TUNES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Media {
+    #[serde(flatten)]
+    pub hardware: crate::hardware::Hardware,
     pub locale: String,
     #[serde(flatten)]
     pub network: crate::network::Network,
@@ -71,6 +73,8 @@ pub struct Media {
     pub av1_mode: u8,
     /// Optional exact DXGI hardware adapter description for Windows.Graphics.Capture.
     pub adapter_name: String,
+    /// Windows owned-window capture or explicitly isolated monitor acquisition.
+    pub capture: String,
     /// Minimum requested cadence for WGC window capture (0 preserves the capture clock).
     pub minimum_fps_target: f64,
     /// Zero preserves the negotiated packet size.
@@ -162,6 +166,7 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             network: Default::default(),
+            hardware: Default::default(),
             locale: "en".into(),
             min_log_level: 2,
             log_path: String::new(),
@@ -190,6 +195,7 @@ impl Default for Media {
             hevc_mode: 1,
             av1_mode: 1,
             adapter_name: String::new(),
+            capture: "auto".into(),
             minimum_fps_target: 0.,
             preset: "ultrafast".into(),
             tune: "zerolatency".into(),
@@ -197,6 +203,15 @@ impl Default for Media {
             mouse: true,
         }
     }
+}
+/// Monitor acquisition is available only when an operator granted the pattern-only fixture explicitly.
+pub fn pattern_monitor() -> bool {
+    cfg!(windows)
+        && std::env::var("SUNSHINE_MONITOR_INDEX")
+            .ok()
+            .and_then(|index| index.parse::<u32>().ok())
+            .is_some()
+        && std::env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some()
 }
 /// Store the current and previous preference set together for atomic restore.
 #[derive(Default, Serialize, Deserialize)]
@@ -225,8 +240,19 @@ impl Saved {
         let next = new
             .or_else(|| saved.previous.clone())
             .ok_or(io::Error::other("No previous settings"))?;
-        if !next.valid() || rev != saved.revision {
+        if !next.valid()
+            || rev != saved.revision
+            || (next.capture == "ddx" && saved.current.capture != "ddx" && !pattern_monitor())
+        {
             return Err(io::Error::other("Invalid or stale settings"));
+        }
+        if crate::hardware::encoder(&next.encoder, crate::codec::Codec::H264).is_some()
+            && (saved.current.encoder != next.encoder || saved.current.hardware != next.hardware)
+            && !crate::codec::h264_available(&next)
+        {
+            return Err(io::Error::other(
+                "Selected H.264 hardware settings failed the local encode probe.",
+            ));
         }
         if !next.file_state.is_empty() && next.file_state != saved.current.file_state {
             crate::pairing::read_device_state(dir, &next.file_state)?;
@@ -284,6 +310,9 @@ impl Media {
             && self.hevc_mode <= 2
             && self.av1_mode <= 2
             && self.network.valid()
+            && self.hardware.valid()
+            && (self.capture == "auto"
+                || cfg!(windows) && matches!(self.capture.as_str(), "wgc" | "ddx"))
             && self.adapter_name.len() <= 256
             && !self.adapter_name.chars().any(char::is_control)
             && self.key_repeat_delay <= 60000
@@ -312,7 +341,10 @@ impl Media {
             && (self.max_bitrate == 0 || (100..=30000).contains(&self.max_bitrate))
             && (1..=64).contains(&self.min_threads)
             && (matches!(self.encoder.as_str(), "auto" | "software")
-                || cfg!(windows) && self.encoder == "amdvce")
+                || cfg!(windows)
+                    && (self.encoder == "amdvce"
+                        || crate::hardware::encoder(&self.encoder, crate::codec::Codec::H264)
+                            .is_some()))
             && PRESETS.contains(&self.preset.as_str())
             && TUNES.contains(&self.tune.as_str())
     }
@@ -395,6 +427,15 @@ mod tests {
             keyboard: false,
             mouse: true,
             preset: "fast".into(),
+            hardware: crate::hardware::Hardware {
+                nvenc_preset: 6,
+                nvenc_vbv_increase: 25,
+                nvenc_spatial_aq: true,
+                nvenc_split_encode: "enabled".into(),
+                qsv_slow_hevc: true,
+                qsv_preset: "slow".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(!config.permits(&crate::target::Input::Key(65, true)));

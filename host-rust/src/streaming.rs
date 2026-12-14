@@ -34,6 +34,7 @@ struct Format {
     audio_ms: u32,
     min_fec: u8,
     codec: crate::codec::Codec,
+    slow_hevc: bool,
 }
 
 impl Format {
@@ -87,6 +88,7 @@ impl Format {
             return None;
         }
         Some(Self {
+            slow_hevc: codecs.slow_hevc,
             codec: codecs.negotiate(optional("x-nv-vqos[0].bitStreamFormat")?)?,
             width: w as u16,
             height: h as u16,
@@ -234,6 +236,55 @@ impl Drop for Children {
         }
     }
 }
+/// Build a Windows capture graph while retaining the launcher's authorized capture scope.
+#[cfg(any(windows, test))]
+fn capture_graph(
+    method: &str,
+    window: usize,
+    monitor: Option<u32>,
+    guarded: bool,
+    width: u16,
+    height: u16,
+    fps: u16,
+) -> io::Result<String> {
+    match (method, monitor) {
+        ("ddx", Some(index)) if guarded => Ok(format!(
+            "ddagrab=output_idx={index}:draw_mouse=0:framerate={fps},hwdownload,format=bgra,scale={width}:{height}:flags=neighbor"
+        )),
+        ("auto" | "wgc", index) => {
+            let source = index.map_or_else(
+                || format!("hwnd={window}"),
+                |id| format!("monitor_idx={id}"),
+            );
+            Ok(format!(
+                "gfxcapture={source}:capture_cursor=0:display_border=1:max_framerate={fps}:width={width}:height={height}:resize_mode=scale:scale_mode=point,hwdownload,format=bgra"
+            ))
+        }
+        _ => Err(io::Error::other(
+            "Desktop Duplication requires the launcher's isolated pattern monitor.",
+        )),
+    }
+}
+#[cfg(test)]
+mod capture_tests {
+    use super::capture_graph;
+    #[test]
+    fn capture_selection_preserves_launcher_scope() {
+        let graph =
+            |method, monitor, guarded| capture_graph(method, 17, monitor, guarded, 640, 360, 30);
+        for method in ["auto", "wgc"] {
+            assert!(graph(method, None, false).unwrap().contains("hwnd=17"));
+        }
+        assert!(graph("ddx", None, true).is_err());
+        assert!(graph("ddx", Some(1), false).is_err());
+        assert!(
+            graph("ddx", Some(1), true)
+                .unwrap()
+                .starts_with("ddagrab=output_idx=1:")
+        );
+        assert!(graph("other", Some(1), true).is_err());
+    }
+}
 /// Bind internal RTP readers before starting FFmpeg. Local operator configuration selects capture devices.
 fn producers(
     format: Format,
@@ -289,16 +340,25 @@ fn producers(
             .ok()
             .map(|s| s.parse::<u32>().map_err(|_| invalid()))
             .transpose()?;
-        let source = match monitor {
-            Some(index) => format!("monitor_idx={index}"),
-            None => format!("hwnd={}", target.window),
-        };
-        let graph = format!(
-            "gfxcapture={source}:capture_cursor=0:display_border=1:max_framerate={}:width={}:height={}:resize_mode=scale:scale_mode=point,hwdownload,format=bgra",
-            format.fps, format.width, format.height
+        let guarded = monitor.is_some() && env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some();
+        let graph = capture_graph(
+            &media.capture,
+            target.window,
+            monitor,
+            guarded,
+            format.width,
+            format.height,
+            format.fps,
+        )?;
+        super::events::record(
+            if media.capture == "ddx" {
+                "Desktop Duplication pattern monitor capture"
+            } else {
+                "Windows.Graphics.Capture selected"
+            },
+            None,
         );
         let mut acquisition = Command::new(&ffmpeg);
-        let guarded = monitor.is_some() && env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some();
         let paced = media.minimum_fps_target > 0.;
         if paced && monitor.is_some() {
             return Err(io::Error::other(
@@ -427,60 +487,71 @@ fn producers(
         "amdvce" => Ok("h264_amf".into()),
         _ => env::var("SUNSHINE_VIDEO_ENCODER"),
     };
-    let hardware = cfg!(windows)
-        && format.codec == crate::codec::Codec::H264
-        && match selected.as_deref() {
-            Ok("libx264") => false,
-            Ok("h264_amf") => true,
-            Err(env::VarError::NotPresent) => Command::new(&ffmpeg)
-                .args([
-                    "-v",
-                    "error",
-                    "-nostdin",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    &format!("color=size={dims}"),
-                    "-frames:v",
-                    "1",
-                    "-c:v",
-                    "h264_amf",
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?
-                .success(),
-            _ => return Err(invalid()),
-        };
-    let encoder = if hardware {
-        "h264_amf"
+    let vendor = crate::hardware::encoder(&media.encoder, format.codec);
+    let hardware = vendor.is_some()
+        || cfg!(windows)
+            && (format.codec == crate::codec::Codec::H264 || media.encoder == "amdvce")
+            && match selected.as_deref() {
+                Ok("libx264") => false,
+                Ok("h264_amf") => true,
+                Err(env::VarError::NotPresent) => Command::new(&ffmpeg)
+                    .args([
+                        "-v",
+                        "error",
+                        "-nostdin",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &format!("color=size={dims}"),
+                        "-frames:v",
+                        "1",
+                        "-c:v",
+                        "h264_amf",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?
+                    .success(),
+                _ => return Err(invalid()),
+            };
+    let encoder = if let Some(enc) = vendor {
+        enc
+    } else if hardware {
+        format.codec.amf_encoder()
     } else {
         format.codec.encoder()
     };
-    if hardware {
-        if media.amd.get("amd_rc").is_some_and(|mode| mode == "cqp") {
-            let qp = media.qp.to_string();
-            video.args(["-qp_i", &qp, "-qp_p", &qp]);
-            super::events::record(&format!("AMF constant-QP I/P {}", media.qp), None);
-        }
-        for (key, value) in &media.amd {
-            let (flag, arg) = crate::preferences::amd_option(key, value).ok_or_else(invalid)?;
-            video.arg(format!("-{flag}")).arg(arg);
-        }
-    } else if format.codec == crate::codec::Codec::H264 {
-        video.args(["-preset", &media.preset, "-tune", &media.tune]);
-    } else {
-        format.codec.configure(&mut video, media.min_threads);
-    }
     let bitrate = if media.max_bitrate == 0 {
         format.bitrate
     } else {
         format.bitrate.min(media.max_bitrate)
     };
+    if vendor.is_some() {
+        media.hardware.configure(
+            &media.encoder,
+            format.codec,
+            format.slow_hevc,
+            &mut video,
+            bitrate,
+            format.fps,
+        );
+        if format.codec == crate::codec::Codec::Av1 {
+            video.args(["-strict", "experimental"]);
+        }
+    } else if hardware {
+        if media.amd.get("amd_rc").is_some_and(|mode| mode == "cqp") {
+            super::events::record(&format!("AMF constant-QP I/P {}", media.qp), None);
+        }
+        format.codec.configure_amf(&mut video, media)?;
+    } else if format.codec == crate::codec::Codec::H264 {
+        video.args(["-preset", &media.preset, "-tune", &media.tune]);
+    } else {
+        format.codec.configure(&mut video, media.min_threads);
+    }
     let threads = if hardware { 2 } else { media.min_threads };
     super::events::record(
         &format!("Video encoder {encoder}, {bitrate} kbit/s, {threads} threads"),
@@ -492,7 +563,11 @@ fn producers(
         "-s",
         &dims,
         "-pix_fmt",
-        "yuv420p",
+        if media.encoder == "quicksync" {
+            "nv12"
+        } else {
+            "yuv420p"
+        },
         "-c:v",
         encoder,
         "-threads:v",

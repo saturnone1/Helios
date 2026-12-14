@@ -23,15 +23,22 @@ static LABELS: LazyLock<serde_json::Value> = LazyLock::new(|| {
     ))
     .expect("bundled English labels")
 });
+/// Reuse the baseline label for controls with no product-specific English wording.
+pub fn label(key: &str) -> &str {
+    LABELS["config"][key].as_str().unwrap_or(key)
+}
 /// Describe the concrete limitation for one settings family.
 fn reason(group: &str) -> &'static str {
     match group {
-        "nv" | "qsv" | "vaapi" | "vt" | "vulkan" => {
-            "This Rust media pipeline supports software H.264 and Windows AMD AMF. This encoder backend is unavailable."
+        "nv" | "qsv" => {
+            "Encoder controls require a successful local hardware encode. Host-wide driver policy controls remain unavailable."
+        }
+        "vaapi" | "vt" | "vulkan" => {
+            "This encoder backend is unavailable in the current Rust host."
         }
         "amd" => "The Rust AMF backend requires Windows.",
         "network" => {
-            "The managed host uses its launch-time port and loopback transport policy. This network setting has no runtime editor."
+            "The managed host accepts loopback connections. This policy has no runtime editor."
         }
         "files" => {
             "The managed host owns its identity, credentials and state files within its private profile."
@@ -47,11 +54,17 @@ fn reason(group: &str) -> &'static str {
     }
 }
 /// Explain all missing options, with search covering their legacy names and translated labels.
-pub fn settings(query: &str, windows: bool) -> String {
+pub fn settings(query: &str, windows: bool, locale: &crate::locale::Catalog) -> String {
     let mut body = String::new();
     for group in GROUPS.iter() {
         let mut rows = String::new();
         for key in group.options.keys() {
+            if crate::codec::vendors().iter().any(|(vendor, available)| {
+                *available && crate::hardware::keys(vendor).contains(&key.as_str())
+            }) {
+                continue;
+            }
+
             if matches!(
                 key.as_str(),
                 "sunshine_name"
@@ -89,14 +102,17 @@ pub fn settings(query: &str, windows: bool) -> String {
                 && (group.id == "amd"
                     || key == "qp"
                     || key == "high_resolution_scrolling"
+                    || key == "capture"
                     || key == "adapter_name"
                     || key == "minimum_fps_target"
                     || key == "always_send_scancodes"))
             {
                 continue;
             }
-            let label = LABELS["config"][key].as_str().unwrap_or(key);
+            let english = LABELS["config"][key].as_str().unwrap_or(key);
+            let label = locale.text("config", key, english);
             if !key.contains(query)
+                && !english.to_lowercase().contains(query)
                 && !label.to_lowercase().contains(query)
                 && !group.id.contains(query)
             {
@@ -113,7 +129,7 @@ pub fn settings(query: &str, windows: bool) -> String {
         body += &format!(
             "<details {}><summary>{}</summary><p>{}</p><ul>{rows}</ul></details>",
             if query.is_empty() { "" } else { "open" },
-            esc(title),
+            esc(locale.text("config", group.title.trim_start_matches("config."), title)),
             reason(&group.id)
         );
     }
@@ -160,8 +176,11 @@ mod tests {
     /// Platform stand-ins exercise visibility and failure-only contracts without accessing devices.
     #[test]
     fn unavailable_contracts() {
-        assert!(settings("amd_quality", false).contains("requires Windows"));
-        assert!(settings("amd_quality", true).is_empty());
+        assert!(
+            settings("amd_quality", false, &crate::locale::Catalog::load("en"))
+                .contains("requires Windows")
+        );
+        assert!(settings("amd_quality", true, &crate::locale::Catalog::load("en")).is_empty());
         for platform in ["windows", "linux", "macos"] {
             let view = repairs(platform);
             assert!(view.contains(platform));
