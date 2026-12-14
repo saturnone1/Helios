@@ -23,6 +23,8 @@ pub const TUNES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Media {
+    #[serde(flatten)]
+    pub network: crate::network::Network,
     /// Operator event log severity threshold and optional profile-relative destination.
     pub min_log_level: u8,
     pub log_path: String,
@@ -155,6 +157,7 @@ pub fn amd_option<'a>(key: &str, value: &'a str) -> Option<(&'static str, &'a st
 impl Default for Media {
     fn default() -> Self {
         Self {
+            network: Default::default(),
             min_log_level: 2,
             log_path: String::new(),
             file_apps: "web-apps.json".into(),
@@ -268,6 +271,7 @@ impl Media {
                 || safe_filename(&self.credentials_file, ".account"))
             && (self.file_state.is_empty() || safe_filename(&self.file_state, ".devices.json"))
             && (self.minimum_fps_target == 0. || (0.1..=60.).contains(&self.minimum_fps_target))
+            && self.network.valid()
             && self.adapter_name.len() <= 256
             && !self.adapter_name.chars().any(char::is_control)
             && self.key_repeat_delay <= 60000

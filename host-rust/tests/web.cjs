@@ -212,6 +212,75 @@ async function verifyCadence(exe) {
     );
     assert.equal(await post(page, "/reset-portal-token", {}), 404);
     await page.goto(address + "/config");
+    const alternateBase = await ports();
+    const discovery = (ip, port) =>
+      fetch("http://" + ip + ":" + port + "/serverinfo", {
+        signal: AbortSignal.timeout(2500),
+      }).then((r) => r.text());
+    const networkConfig = async (ip, family, port) => {
+      await page.goto(address + "/config");
+      await page.getByLabel("Streaming bind address").fill(ip);
+      await page.getByLabel("Streaming address family").selectOption(family);
+      await page.getByLabel("Streaming base port").fill(String(port));
+      await page.getByRole("button", { name: "Save stream settings" }).click();
+    };
+    const restart = async () => {
+      await page.getByRole("button", { name: "Restart host" }).click();
+      await page.waitForTimeout(650);
+      await login();
+    };
+    const occupied = net.createServer();
+    await new Promise((ok, fail) =>
+      occupied.once("error", fail).listen(alternateBase, "127.0.0.2", ok)
+    );
+    try {
+      await networkConfig("127.0.0.2", "ipv4", alternateBase);
+      await page.getByRole("button", { name: "Restart host" }).click();
+      await page
+        .getByText("Restart could not reserve", { exact: false })
+        .waitFor();
+      assert(
+        (await discovery("127.0.0.1", base)).includes(
+          "<ExternalPort>" + base + "</ExternalPort>"
+        )
+      );
+    } finally {
+      await new Promise((ok) => occupied.close(ok));
+    }
+    await page.goto(address + "/config");
+    await restart();
+    assert(
+      (await discovery("127.0.0.2", alternateBase)).includes(
+        "<LocalIP>127.0.0.2</LocalIP>"
+      )
+    );
+    await assert.rejects(discovery("127.0.0.1", base));
+    await networkConfig("", "both", alternateBase);
+    await restart();
+    assert(
+      (await discovery("[::1]", alternateBase)).includes(
+        "<LocalIP>::1</LocalIP>"
+      )
+    );
+    assert(
+      (await discovery("127.0.0.1", alternateBase)).includes(
+        "<ExternalPort>" + alternateBase + "</ExternalPort>"
+      )
+    );
+    await page.goto(address + "/config");
+    await page
+      .getByRole("button", { name: "Restore previous stream settings" })
+      .click();
+    await restart();
+    assert(
+      (await discovery("127.0.0.2", alternateBase)).includes(
+        "<LocalIP>127.0.0.2</LocalIP>"
+      )
+    );
+    await assert.rejects(discovery("[::1]", alternateBase));
+    await networkConfig("", "both", alternateBase);
+    await restart();
+    await page.goto(address + "/config");
     const trace = path.join(root, "steps.txt");
     const step = (label) =>
       JSON.stringify([
@@ -222,7 +291,9 @@ async function verifyCadence(exe) {
         label,
       ]);
     const beforeDiscovery = () =>
-      fetch("http://127.0.0.1:" + base + "/serverinfo").then((r) => r.text());
+      fetch("http://127.0.0.1:" + alternateBase + "/serverinfo").then((r) =>
+        r.text()
+      );
     await page
       .getByLabel("Application catalog filename in this profile")
       .fill("fixture.apps.json");
@@ -247,7 +318,7 @@ async function verifyCadence(exe) {
       new Promise((ok, fail) => {
         const socket = tls.connect({
           host: "127.0.0.1",
-          port: base - 5,
+          port: alternateBase - 5,
           rejectUnauthorized: false,
         });
         socket.once("secureConnect", () => {
@@ -498,7 +569,7 @@ async function verifyCadence(exe) {
     );
     if (process.env.SUNSHINE_TEST_CLIENT) {
       const peer = path.join(root, "browser-peer"),
-        target = "127.0.0.1:" + base;
+        target = "127.0.0.1:" + alternateBase;
       const client = (args) =>
         spawn(process.env.SUNSHINE_TEST_CLIENT, args, {
           windowsHide: true,

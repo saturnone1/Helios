@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.5 legacy option inventory
+## RC.6 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -47,7 +47,7 @@ Source: `src_assets/common/assets/web/configs/config_tabs.json`. The rows below 
 | general | `sunshine_name`, `global_prep_cmd`, `min_log_level` | `locale`, `session_host_prelogin`, `session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms`, `session_host_seat`, `notify_pre_releases`, `system_tray` |
 | input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win`, `high_resolution_scrolling`, `always_send_scancodes` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `native_pen_touch` |
 | av | `max_bitrate`, `stream_audio`, `adapter_name`, `minimum_fps_target` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping` |
-| network | `ping_timeout`, `packetsize`, `external_ip` | `upnp`, `address_family`, `bind_address`, `port`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
+| network | `ping_timeout`, `packetsize`, `external_ip`, `address_family`, `bind_address`, `port` | `upnp`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
 | files | `file_apps`, `log_path`, `credentials_file`, `cert`, `pkey`, `file_state` | — |
 | advanced | `min_threads`, `encoder`, `fec_percentage`, `qp` | `hevc_mode`, `av1_mode`, `capture`, `fp16_sdr_gamma_encoded` |
 | nv | — | `nvenc_preset`, `nvenc_twopass`, `nvenc_spatial_aq`, `nvenc_vbv_increase`, `nvenc_realtime_hags`, `nvenc_split_encode`, `nvenc_latency_over_power`, `nvenc_opengl_vulkan_on_dxgi`, `nvenc_h264_cavlc` |
@@ -147,3 +147,23 @@ Stage directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.5`. T
 | payload/Sunshine-Operator.exe | D9EAC2AA94961D4082F9C174ECBAF43D14A9DBDC9958FC3013CC8B9CD5AE8885 |
 | payload/sunshine-host.exe | 051E0D17B4E2155C4D38D423E8FF6836E9DCEF35479B1532E65ECD4EA94FB94E |
 | SHA256SUMS | 6CD7492E01038F7BBDB7E6CA1462121E1230764C47418E811F593039AECB3BCE |
+
+## Candidate 0.1.0-web-rc.6
+
+**41 of 104 baseline settings** have a Rust-backed Windows browser control. RC.6 adds three settings for the protocol listeners. The per-control trace records the 63 outstanding rows.
+
+The isolated browser changed the streaming base port, selected 127.0.0.2, and switched between IPv4 and dual-family loopback. A fixture occupied the requested discovery port. Restart returned a conflict, the previous generation still answered discovery and the management browser stayed reachable. After releasing that socket, the host switched all three protocol listeners and reported the new endpoint. Dual-family discovery answered on both IPv4 and IPv6. Restoring the prior configuration closed the IPv6 listener. The paired Rust client used the changed IPv4 ports for application listing and capture. Management continued to use the original launcher base plus one throughout.
+
+The staged AMD AMF browser suite passed enrollment, application listing and capture, grant expiry, session restart, two pending PIN requests, stale denial, keyboard focus, and responsive layout. The stage includes the Apps and PIN screenshots at 390 and 1280 pixels. The software H.264 browser suite passed against the listener implementation. Cargo tests and Clippy passed. One pre-existing window-station test is ignored by the default test invocation.
+
+IPv6 discovery has real socket evidence. Stock-client IPv6 pairing, RTSP and media still need verification. A cold launch with an occupied saved endpoint can still fail before management starts. The controls accept only loopback addresses in this deployment.
+
+The next portable codec rows are `hevc_mode` and `av1_mode`. Both need codec-specific access-unit reconstruction and a paired file capture decoded as the negotiated format before publication. Other fixture-independent work includes browser locale selection and translated views. The remaining session-hosting, display, audio-driver, virtual input, and vendor encoder rows and their platform requirements are listed in [the control trace](WEB-CONTROL-TRACE.md). No settings beyond the three listener controls were added to the implemented count.
+
+Staged payload: `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.6/payload`. The adjacent SHA256SUMS covers 17 files. Independent installer and rollback checks are pending for this candidate.
+
+| Artifact | SHA-256 |
+|---|---|
+| payload/Sunshine-Operator.exe | 6ADF5BD4952DC450D55AC58EC013A7E834DD283C50164587CA561021CF9E9B47 |
+| payload/sunshine-host.exe | F0BC4EB24708EC23349FE8261DDF3333DC481264608EFF4D1CC9D35390339F63 |
+| SHA256SUMS | 649F3C396CA3B45F92A5C7B70E0FE403036CD5F10993BE5E19D15086B598F0DC |

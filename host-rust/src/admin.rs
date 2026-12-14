@@ -556,7 +556,7 @@ impl Admin {
                             }
                         }else{(vec![],None)};
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -587,6 +587,11 @@ impl Admin {
                     }
                     "restart" => {
                         let mut st = self.state.lock().unwrap();
+                        let next=crate::preferences::Saved::load(&self.dir)?.current.network;
+                        match crate::network::reserve(&st.listeners,&next.addresses()?,next.base(self.port)){
+                            Ok(sockets)=>st.next_listeners=sockets,
+                            Err(_)=>{*status=409;return Ok(page("Settings",path,"<p role=status>Restart could not reserve the requested loopback listeners. The current host is still running.</p><a href=/config>Return to settings</a>",true));}
+                        }
                         super::events::record("Restart requested", None);
                         st.restart = true;
                         st.stop();
@@ -897,6 +902,13 @@ impl Admin {
                             "Browser account filename",
                             "credentials_file",
                         ),
+                        ("port", "Streaming base port", "port"),
+                        ("bind_address", "Streaming bind address", "bind_address"),
+                        (
+                            "address_family",
+                            "Streaming address family",
+                            "address_family",
+                        ),
                         ("file_state", "Paired device state filename", "file_state"),
                         ("file_apps", "Application catalog filename", "file_apps"),
                         ("log_path", "Event log filename", "log_path"),
@@ -1027,6 +1039,12 @@ impl Admin {
                     saved.current.key_repeat_frequency
                 );
                 let mut general = general;
+                general += &format!(
+                    "<h2>Streaming listeners</h2><label>Streaming address family<select id=address_family name=address_family>{}</select></label><label>Streaming bind address<input id=bind_address name=bind_address value='{}'></label><p>Leave blank to use the loopback address for each selected family, or enter a single loopback IP.</p><label>Streaming base port<input type=number id=port name=port min=0 max=65514 value={}></label><p>Zero uses the launcher port. Management stays at its original browser address.</p>",
+                    options(&["ipv4", "both"], &saved.current.network.address_family),
+                    esc(&saved.current.network.bind_address),
+                    saved.current.network.port
+                );
                 #[cfg(windows)]
                 {
                     general += "<h2>Capture device</h2><label>Graphics adapter<select id=adapter_name name=adapter_name><option value=''>Automatic</option>";
@@ -1183,11 +1201,21 @@ impl Admin {
                 "File grants"
             }
             "/troubleshooting" => {
+                let st = self.state.lock().unwrap();
+                let port = st.launches.media.network.base(self.port);
+                let bound = st
+                    .listeners
+                    .iter()
+                    .filter_map(|(s, _)| s.local_addr().ok())
+                    .map(|a| a.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                drop(st);
                 body += &format!(
-                    "<section><h2>Loopback listeners</h2><p>Discovery {} · TLS {} · RTSP {}</p><p>Configured FFmpeg file: {}</p></section>",
-                    self.port,
-                    self.port - 5,
-                    self.port + 21,
+                    "<section><h2>Loopback listeners</h2><p>{bound}</p><p>Discovery {} · TLS {} · RTSP {}</p><p>Configured FFmpeg file: {}</p></section>",
+                    port,
+                    port - 5,
+                    port + 21,
                     if std::env::var_os("SUNSHINE_FFMPEG").is_some_and(|p| Path::new(&p).is_file())
                     {
                         "present"

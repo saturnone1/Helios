@@ -11,6 +11,7 @@ mod launch;
 #[cfg(windows)]
 mod lifetime;
 mod managed_app;
+mod network;
 mod packet;
 mod pairing;
 mod preferences;
@@ -27,7 +28,7 @@ use std::{
     collections::BTreeMap,
     env,
     io::{self, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -68,6 +69,8 @@ struct State {
     stopping: bool,
     restart: bool,
     launches: launch::Launches,
+    listeners: network::Listeners,
+    next_listeners: network::Listeners,
 }
 impl State {
     /// Reserve a unique pending request until its deadline.
@@ -332,8 +335,8 @@ fn serve(
                     &mut s,
                     200,
                     &format!(
-                        "<gamesession>1</gamesession><sessionUrl0>rtspenc://{local}:{}</sessionUrl0>",
-                        base + 21
+                        "<gamesession>1</gamesession><sessionUrl0>rtspenc://{}</sessionUrl0>",
+                        std::net::SocketAddr::new(local, base + 21)
                     ),
                 )
             } else {
@@ -464,12 +467,17 @@ fn main() -> io::Result<()> {
     }
     let mut next = 0;
     let mut management = None;
-    while run(&mut next, &mut management)? {}
+    let mut reserved = Vec::new();
+    while run(&mut next, &mut management, &mut reserved)? {}
     Ok(())
 }
 
 /// Serve one host generation and drain every listener before reloading a saved profile.
-fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::Result<bool> {
+fn run(
+    next: &mut u64,
+    management: &mut Option<Arc<tiny_http::Server>>,
+    reserved: &mut network::Listeners,
+) -> io::Result<bool> {
     let mut args: Vec<_> = env::args().collect();
     let web = args.get(1).is_some_and(|arg| arg == "--web");
     if web {
@@ -483,13 +491,13 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
             "usage: sunshine-host SANDBOX BASE_PORT [PROGRAM ARG ...]",
         ));
     }
-    let port = args[2]
+    let launcher = args[2]
         .parse::<u16>()
         .ok()
         .filter(|p| (1029..=65514).contains(p))
         .ok_or(io::Error::other("invalid base port"))?;
     let (_lock, id, hostname) = profile::open(Path::new(&args[1]))?;
-    let (bind, peer) = match env::var_os("SUNSHINE_SSH_FIXTURE") {
+    let (fixture_ip, peer) = match env::var_os("SUNSHINE_SSH_FIXTURE") {
         None => (std::net::Ipv4Addr::LOCALHOST, std::net::Ipv4Addr::LOCALHOST),
         Some(mode) if mode == "1" => {
             let connection = env::var("SSH_CONNECTION").map_err(io::Error::other)?;
@@ -507,16 +515,24 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
         }
         _ => return Err(io::Error::other("invalid fixture configuration")),
     };
-    let http = TcpListener::bind((bind, port))?;
-    let rtsp = TcpListener::bind((bind, port + 21))?;
     let media = preferences::Saved::load(Path::new(&args[1]))?.current;
+    let port = if web {
+        media.network.base(launcher)
+    } else {
+        launcher
+    };
+    let ips = if web {
+        media.network.addresses()?
+    } else {
+        vec![std::net::IpAddr::V4(fixture_ip)]
+    };
+    let bind = ips[0];
+    let listeners = network::reserve(reserved, &ips, port)?;
+    reserved.clear();
     let pairing = Arc::new(Mutex::new(Pairing::open(Path::new(&args[1]), &media)?));
-    let tls = TcpListener::bind((bind, port - 5))?;
-    for l in [&http, &rtsp, &tls] {
-        l.set_nonblocking(true)?
-    }
     let state = Arc::new(Mutex::new(State {
         next: *next,
+        listeners: listeners.clone(),
         ..State::default()
     }));
     state.lock().unwrap().launches.console = !web;
@@ -538,12 +554,12 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
     let admin = if web {
         if management.is_none() {
             *management = Some(Arc::new(
-                tiny_http::Server::http(("127.0.0.1", port + 1)).map_err(io::Error::other)?,
+                tiny_http::Server::http(("127.0.0.1", launcher + 1)).map_err(io::Error::other)?,
             ));
         }
         Some(admin::start(
             management.as_ref().unwrap().clone(),
-            port,
+            launcher,
             &id,
             hostname.clone(),
             Path::new(&args[1]),
@@ -689,13 +705,16 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
         pairing.lock().unwrap().expire();
         state.lock().unwrap().launches.reap();
         workers.retain(|w| !w.is_finished());
-        for (l, transport) in [
-            (&http, Transport::Http),
-            (&rtsp, Transport::Rtsp),
-            (&tls, Transport::Tls),
-        ] {
+        for (l, kind) in &listeners {
+            let transport = *kind;
             match l.accept() {
-                Ok((s, addr)) if addr.ip() == std::net::IpAddr::V4(peer) && workers.len() < 16 => {
+                Ok((s, addr))
+                    if (if web {
+                        addr.ip().is_loopback()
+                    } else {
+                        addr.ip() == std::net::IpAddr::V4(peer)
+                    }) && workers.len() < 16 =>
+                {
                     let st = state.clone();
                     let id = id.clone();
                     let hostname = hostname.clone();
@@ -746,7 +765,8 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
     for w in workers {
         let _ = w.join();
     }
-    let st = state.lock().unwrap();
+    let mut st = state.lock().unwrap();
+    *reserved = std::mem::take(&mut st.next_listeners);
     *next = st.next;
     Ok(st.restart)
 }
