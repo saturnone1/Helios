@@ -163,6 +163,37 @@ async function ports() {
     await page.getByRole("button", { name: "Decline selected device" }).click();
     for (const reply of await Promise.all(pending))
       assert(reply && reply.includes('status_code="403"'));
+    await page.goto(address + "/config?q=nvenc_preset");
+    await page.getByRole("heading", { name: "Unavailable settings" }).waitFor();
+    assert((await page.locator("main").innerText()).includes("nvenc_preset"));
+    assert.equal(await page.locator("[name=nvenc_preset]").count(), 0);
+    await page.goto(address + "/troubleshooting");
+    await page.getByText("Reset portal authorization", { exact: true }).click();
+    assert(
+      (await page.locator("main").innerText()).includes(
+        "Requires the Linux desktop portal"
+      )
+    );
+    assert.equal(await post(page, "/reset-portal-token", {}), 404);
+    await page.goto(address + "/config");
+    await page.locator("[name=max_bitrate]").fill("4000");
+    await page.locator("[name=packetsize]").fill("1200");
+    await page.locator("[name=ping_timeout]").fill("11000");
+    await page.locator("[name=keybindings]").fill("[65,66]");
+    await page.locator("[name=min_threads]").fill("3");
+    await page
+      .locator("[name=encoder]")
+      .selectOption(process.env.SUNSHINE_TEST_AMF ? "amdvce" : "software");
+    if (process.env.SUNSHINE_TEST_AMF) {
+      await page.getByText("AMD AMF encoder", { exact: true }).click();
+      await page.locator("[name=amd_quality]").selectOption("speed");
+    }
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page.waitForTimeout(600);
+    await login();
+    await page.goto(address + "/config");
+    assert.equal(await page.locator("[name=max_bitrate]").inputValue(), "4000");
     await page.goto(address + "/apps");
     await page.getByText("Add application", { exact: true }).click();
     const create = page.locator("details[open]");
@@ -179,8 +210,36 @@ async function ports() {
             )
           : "--version"
       );
-    await create.getByRole("button", { name: "Save application" }).click();
+    await create
+      .getByLabel("Local PNG cover")
+      .fill(path.resolve(__dirname, "../../sunshine.png"));
+    await create
+      .getByLabel("Application output file")
+      .fill(path.join(root, "captured-output.txt"));
+    await create.getByText("Preparation commands", { exact: true }).click();
+    const trace = path.join(root, "steps.txt");
+    const step = (label) =>
+      JSON.stringify([
+        process.execPath,
+        "-e",
+        "require('node:fs').appendFileSync(process.argv[1],process.argv[2])",
+        trace,
+        label,
+      ]);
+    await page
+      .locator("details[open] textarea[name=prepare]:visible")
+      .fill([step("A"), step("B")].join("\n"));
+    await page
+      .locator("details[open] textarea[name=undo]:visible")
+      .fill([step("a"), step("b")].join("\n"));
+    await page.getByRole("button", { name: "Save application" }).click();
     await page.getByRole("heading", { name: "Browser fixture" }).waitFor();
+    assert(
+      await page.locator("img[src='/covers/2']").evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth > 0;
+      })
+    );
     assert.equal(
       await post(page, "/apps", { id: "2", revision: "0", action: "delete" }),
       409
@@ -243,6 +302,26 @@ async function ports() {
           )
         );
         assert.equal(await captured, 0);
+        for (
+          let i = 0;
+          i < 60 && (await fs.readFile(trace, "utf8")) !== "ABba";
+          i++
+        )
+          await page.waitForTimeout(100);
+        assert.equal(await fs.readFile(trace, "utf8"), "ABba");
+        assert(
+          /^\d+/m.test(
+            await fs.readFile(path.join(root, "captured-output.txt"), "utf8")
+          )
+        );
+        await page.goto(address + "/troubleshooting?q=Video%20encoder");
+        assert(
+          (await page.locator("main").innerText()).includes(
+            process.env.SUNSHINE_TEST_AMF
+              ? "Video encoder h264_amf"
+              : "Video encoder libx264"
+          )
+        );
         assert.equal(
           await post(page, "/grants", {
             scope: "grant-destination",
@@ -282,6 +361,11 @@ async function ports() {
       await page.getByRole("heading", { name: "Renamed fixture" }).count(),
       0
     );
+    await page
+      .getByRole("button", { name: "Restore previous application list" })
+      .click();
+    await page.getByRole("link", { name: "View applications" }).click();
+    await page.getByRole("heading", { name: "Renamed fixture" }).waitFor();
     await page.goto(address + "/config");
     await page.getByLabel("Find a setting").fill("sw_preset");
     await page.getByRole("button", { name: "Search settings" }).click();

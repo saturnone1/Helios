@@ -371,8 +371,13 @@ fn producers(
         "-b:a",
         "96k",
     ]);
+    let selected = match media.encoder.as_str() {
+        "software" => Ok("libx264".into()),
+        "amdvce" => Ok("h264_amf".into()),
+        _ => env::var("SUNSHINE_VIDEO_ENCODER"),
+    };
     let hardware = cfg!(windows)
-        && match env::var("SUNSHINE_VIDEO_ENCODER").as_deref() {
+        && match selected.as_deref() {
             Ok("libx264") => false,
             Ok("h264_amf") => true,
             Err(env::VarError::NotPresent) => Command::new(&ffmpeg)
@@ -400,9 +405,24 @@ fn producers(
             _ => return Err(invalid()),
         };
     let encoder = if hardware { "h264_amf" } else { "libx264" };
-    if !hardware {
+    if hardware {
+        for (key, value) in &media.amd {
+            let (flag, arg) = crate::preferences::amd_option(key, value).ok_or_else(invalid)?;
+            video.arg(format!("-{flag}")).arg(arg);
+        }
+    } else {
         video.args(["-preset", &media.preset, "-tune", &media.tune]);
     }
+    let bitrate = if media.max_bitrate == 0 {
+        format.bitrate
+    } else {
+        format.bitrate.min(media.max_bitrate)
+    };
+    let threads = if hardware { 2 } else { media.min_threads };
+    super::events::record(
+        &format!("Video encoder {encoder}, {bitrate} kbit/s, {threads} threads"),
+        None,
+    );
     println!("encoder {encoder}");
     video.args([
         "-an",
@@ -413,9 +433,9 @@ fn producers(
         "-c:v",
         encoder,
         "-threads:v",
-        "2",
+        &threads.to_string(),
         "-b:v",
-        &format!("{}k", format.bitrate),
+        &format!("{bitrate}k"),
         "-bf",
         "0",
         "-g",
@@ -592,6 +612,7 @@ impl Runtime {
                         if let Some(event) =
                             input(&self.key, &mut self.control_count, packet.data())
                                 .filter(|event| self.media.permits(event))
+                                .map(|event| self.media.map_input(event))
                         {
                             #[cfg(windows)]
                             if let Some(held) = &mut self.monitor_input {
@@ -641,10 +662,15 @@ impl Runtime {
                     if i == 1
                         && let Some((ts, idr, unit)) = frame.push(&buf[..n])
                     {
-                        counters.video(route, &self.key, self.format.size, ts, idr, &unit)?;
+                        let size = if self.media.packetsize == 0 {
+                            self.format.size
+                        } else {
+                            self.format.size.min(self.media.packetsize as usize)
+                        };
+                        counters.video(route, &self.key, size, ts, idr, &unit)?;
                     }
                 }
-                if last_ping[i].elapsed() > Duration::from_secs(10) {
+                if last_ping[i].elapsed() > Duration::from_millis(self.media.ping_timeout.into()) {
                     return Err(io::Error::other("media peer disconnected"));
                 }
                 if last[i].elapsed() > Duration::from_secs(7) {

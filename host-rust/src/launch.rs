@@ -9,6 +9,7 @@ use std::{
 
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
+    _prepared: crate::preparation::Prepared,
     alias: u64,
     transfers: std::sync::Arc<std::sync::Mutex<crate::transfer::Transfers>>,
     owner: [u8; 32],
@@ -48,6 +49,18 @@ impl Launches {
                 && matches!(s.child.try_wait(), Ok(None))
         });
     }
+    /// Stop the owned application processes and revoke their session grants.
+    pub fn close_all(&mut self) -> usize {
+        self.reap();
+        let n = self.sessions.len();
+        self.sessions.clear();
+        n
+    }
+    /// Count only live application reservations and playing sessions.
+    pub fn active_count(&mut self) -> usize {
+        self.reap();
+        self.sessions.len()
+    }
     /// End only sessions owned by this mutually authenticated client.
     pub fn cancel(&mut self, owner: [u8; 32]) {
         self.sessions.retain(|s| s.owner != owner);
@@ -85,11 +98,21 @@ impl Launches {
         if !app.directory.is_empty() {
             command.current_dir(&app.directory);
         }
+        let (stdout, stderr) = if app.output.is_empty() || app.output == "null" {
+            (Stdio::null(), Stdio::null())
+        } else {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&app.output)?;
+            (Stdio::from(file.try_clone()?), Stdio::from(file))
+        };
+        let prepared = crate::preparation::Prepared::start(&app.steps, &app.directory)?;
         let child = command
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .spawn()?;
         self.used.insert(fingerprint);
         if self.console {
@@ -97,6 +120,7 @@ impl Launches {
         }
         static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.sessions.push(Session {
+            _prepared: prepared,
             alias: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             transfers: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::transfer::Transfers::for_stream(streams.stop.clone()),

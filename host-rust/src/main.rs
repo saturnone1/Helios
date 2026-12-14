@@ -1,5 +1,6 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
 mod admin;
+mod capabilities;
 mod catalog;
 mod events;
 mod granted;
@@ -9,6 +10,7 @@ mod lifetime;
 mod packet;
 mod pairing;
 mod preferences;
+mod preparation;
 mod profile;
 mod streaming;
 mod target;
@@ -331,6 +333,28 @@ fn serve(
                 )
             } else {
                 xml(&mut s, 503, "<gamesession>0</gamesession>")
+            }
+        }
+        "/appasset" if protected => {
+            let app = value("appid").parse().ok().and_then(|id: u32| {
+                state
+                    .lock()
+                    .unwrap()
+                    .launches
+                    .catalog
+                    .entries
+                    .get(&id)
+                    .cloned()
+            });
+            if let Some(bytes) = app.and_then(|a| a.cover_png().ok()) {
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                )?;
+                s.write_all(&bytes)
+            } else {
+                xml(&mut s, 404, "")
             }
         }
         "/applist" if protected => xml(&mut s, 200, &state.lock().unwrap().launches.catalog.xml()),

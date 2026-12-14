@@ -171,6 +171,35 @@ impl Admin {
                         || (path == "/setup" && header(&r, "Origin") == Some("null")))
                     && header(&r, "Content-Type") == Some("application/x-www-form-urlencoded")
                     && r.body_length().is_some_and(|n| n <= 8192)));
+        if valid
+            && signed
+            && !post
+            && let Some(id) = path
+                .strip_prefix("/covers/")
+                .and_then(|s| s.parse::<u32>().ok())
+        {
+            let app = self
+                .state
+                .lock()
+                .unwrap()
+                .launches
+                .catalog
+                .entries
+                .get(&id)
+                .cloned();
+            let image = app.and_then(|a| a.cover_png().ok());
+            let status = if image.is_some() { 200 } else { 404 };
+            let mut reply = Response::from_data(image.unwrap_or_default()).with_status_code(status);
+            for (k, v) in [
+                ("Content-Type", "image/png"),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+            ] {
+                reply.add_header(Header::from_bytes(k, v).unwrap());
+            }
+            return r.respond(reply);
+        }
         if valid && post {
             let mut data = Vec::new();
             r.as_reader().take(8193).read_to_end(&mut data)?;
@@ -288,7 +317,7 @@ impl Admin {
             ("Referrer-Policy", "same-origin"),
             (
                 "Content-Security-Policy",
-                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
             ),
             ("X-Content-Type-Options", "nosniff"),
         ] {
@@ -343,14 +372,17 @@ impl Admin {
         if post {
             note = match path {
                 "/apps" => {
+                    if val("action")=="restore"{let result=self.state.lock().unwrap().launches.catalog.restore(&self.dir,val("revision").parse().unwrap_or(u64::MAX));if result.is_err(){*status=409;}return Ok(page("Applications",path,if result.is_ok(){"<p role=status>Previous application list restored.</p><a href=/apps>View applications</a>"}else{"<p role=status>Restore failed. Reload the catalog.</p><a href=/apps>View applications</a>"},true));}
                     let id = if f.contains_key("id") {
                         Some(val("id").parse().unwrap_or(0))
                     } else {
                         None
                     };
+                    let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
                         name: val("name").into(),
                         directory: val("directory").into(),
+                        cover:val("cover").into(),output: val("output").into(),steps,
                         command: std::iter::once(val("program").to_owned())
                             .chain(val("args").lines().map(str::to_owned))
                             .collect(),
@@ -376,6 +408,10 @@ impl Admin {
                         }
                     }
                 }
+                "/close-apps"=>{
+                    let n=self.state.lock().unwrap().launches.close_all();
+                    return Ok(page("Close applications",path,&format!("<p role=status>{n} active application sessions closed.</p><a href=/troubleshooting>Return to diagnostics</a>"),true));
+                }
                 "/stop" => {
                     self.state.lock().unwrap().stop();
                     "Shutdown requested."
@@ -383,6 +419,17 @@ impl Admin {
                 "/config" => match val("action") {
                     "media" | "undo-media" => {
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
+                            amd: f
+                                .iter()
+                                .filter(|(k, v)| {
+                                    cfg!(windows) && k.starts_with("amd_") && !v.is_empty()
+                                })
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                            packetsize:val("packetsize").parse().unwrap_or(1),ping_timeout:val("ping_timeout").parse().unwrap_or(0), keybindings:serde_json::from_str(val("keybindings")).unwrap_or_else(|_|vec![0]),
+                            max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
+                            min_threads: val("min_threads").parse().unwrap_or(0),
+                            encoder: val("encoder").into(),
                             preset: val("sw_preset").into(),
                             tune: val("sw_tune").into(),
                             keyboard: f.contains_key("keyboard"),
@@ -521,6 +568,10 @@ impl Admin {
                     esc(&self.name),
                     env!("CARGO_PKG_VERSION")
                 );
+                body += &format!(
+                    "<p>Active application sessions: {}</p>",
+                    self.state.lock().unwrap().launches.active_count()
+                );
                 "Home"
             }
             "/pin" => {
@@ -614,8 +665,22 @@ impl Admin {
                     let id_field = id
                         .map(|k| format!("<input type=hidden name=id value='{k}'>"))
                         .unwrap_or_default();
+                    let lines = |undo: bool| {
+                        app.steps
+                            .iter()
+                            .map(|s| {
+                                let args = if undo { &s.undo } else { &s.prepare };
+                                if args.is_empty() {
+                                    String::new()
+                                } else {
+                                    serde_json::to_string(args).expect("string arguments")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
                     let fields = format!(
-                        "<input type=hidden name=revision value='{}'>{id_field}<label>Name<input required maxlength=128 name=name value='{}'></label><label>Executable<input required name=program value='{}'></label><label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Working folder<input name=directory value='{}'></label>",
+                        "<input type=hidden name=revision value='{}'>{id_field}<label>Name<input required maxlength=128 name=name value='{}'></label><label>Executable<input required name=program value='{}'></label><label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Working folder<input name=directory value='{}'></label><label>Application output file<input name=output value='{}'></label><label>Local PNG cover<input name=cover value='{}'></label><details><summary>Preparation commands</summary><p>One JSON argument array per line, beginning with an absolute executable. Up to four steps share five seconds. Cleanup runs in reverse order when the application ends.</p><label>Before launch<textarea name=prepare>{}</textarea></label><label>Cleanup commands<textarea name=undo>{}</textarea></label></details>",
                         catalog.revision,
                         esc(&app.name),
                         esc(app.command.first().map(String::as_str).unwrap_or("")),
@@ -626,7 +691,11 @@ impl Admin {
                             .cloned()
                             .collect::<Vec<_>>()
                             .join("\n")),
-                        esc(&app.directory)
+                        esc(&app.directory),
+                        esc(&app.output),
+                        esc(&app.cover),
+                        esc(&lines(false)),
+                        esc(&lines(true))
                     );
                     form("/apps", &fields, "Save application")
                 };
@@ -634,8 +703,13 @@ impl Admin {
                     if !app.name.to_lowercase().contains(&query) {
                         continue;
                     }
+                    let cover = if app.cover.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<img alt='' width=80 src='/covers/{id}'>")
+                    };
                     body += &format!(
-                        "<section><h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Delete application</summary>{}</details></section>",
+                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Delete application</summary>{}</details></section>",
                         esc(&app.name),
                         editor(Some(*id), app),
                         form(
@@ -652,6 +726,17 @@ impl Admin {
                     "<section><details><summary>Add application</summary>{}</details></section>",
                     editor(None, &crate::catalog::App::default())
                 );
+                if catalog.previous.is_some() {
+                    body += &form(
+                        "/apps",
+                        &format!(
+                            "<input type=hidden name=action value=restore><input type=hidden name=revision value='{}'>",
+                            catalog.revision
+                        ),
+                        "Restore previous application list",
+                    );
+                }
+                body += "<details><summary>Unavailable application options</summary><p>Online cover search, file browsing, elevation, detached commands and process-tree exit policies require additional Rust launcher support.</p></details>";
                 "Applications"
             }
             "/config" => {
@@ -660,6 +745,7 @@ impl Admin {
                     "<form method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
                     esc(val("q"))
                 );
+                let unavailable = crate::capabilities::settings(&search, cfg!(windows));
                 if !search.is_empty() {
                     let mut found = 0;
                     for (key, label, section) in [
@@ -668,13 +754,27 @@ impl Admin {
                         ("mouse", "Mouse", "input"),
                         ("sw_preset", "Software preset", "sw_preset"),
                         ("sw_tune", "Software tuning", "sw_tune"),
+                        ("encoder", "Video encoder", "encoder"),
+                        ("max_bitrate", "Maximum bitrate", "max_bitrate"),
+                        ("min_threads", "Software encoding threads", "min_threads"),
+                        ("keybindings", "Virtual key pairs", "keybindings"),
+                        ("packetsize", "Maximum packet size", "packetsize"),
+                        ("ping_timeout", "Media ping timeout", "ping_timeout"),
                     ] {
                         if key.contains(&search) || label.to_lowercase().contains(&search) {
                             body += &format!("<p><a href='#{section}'>{label} ({key})</a></p>");
                             found += 1;
                         }
                     }
-                    if found == 0 {
+                    if cfg!(windows) {
+                        for (key, _, _) in crate::preferences::AMD_OPTIONS {
+                            if key.contains(&search) {
+                                body += &format!("<p><a href='#{key}'>{key}</a></p>");
+                                found += 1;
+                            }
+                        }
+                    }
+                    if found == 0 && unavailable.is_empty() {
                         body += "<p>No matching settings.</p>";
                     }
                 }
@@ -705,8 +805,39 @@ impl Admin {
                         })
                         .collect::<String>()
                 };
+                let mut amd = String::new();
+                if cfg!(windows) {
+                    amd.push_str(if search.starts_with("amd") {
+                        "<details open>"
+                    } else {
+                        "<details>"
+                    });
+                    amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when H.264 AMF is selected and the encoder can start.</p>");
+                    for (key, _, values) in crate::preferences::AMD_OPTIONS {
+                        let current = saved
+                            .current
+                            .amd
+                            .get(*key)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        let label = key.trim_start_matches("amd_").replace('_', " ");
+                        amd += &format!("<label for='{key}'>{label} ({key})</label>");
+                        if values.is_empty() {
+                            amd += &format!(
+                                "<input type=number id='{key}' name='{key}' min=-1 max=2147483647 value='{}'>",
+                                esc(current)
+                            );
+                        } else {
+                            amd += &format!(
+                                "<select id='{key}' name='{key}'><option value=''>Encoder default</option>{}</select>",
+                                options(values, current)
+                            );
+                        }
+                    }
+                    amd.push_str("</details>");
+                }
                 body += &format!(
-                    "<section><form method=post><input type=hidden name=revision value='{}'><h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><button name=action value=media>Save stream settings</button></form>",
+                    "<section><form method=post><input type=hidden name=revision value='{}'><h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
                     saved.revision,
                     if saved.current.keyboard {
                         "checked"
@@ -715,7 +846,20 @@ impl Admin {
                     },
                     if saved.current.mouse { "checked" } else { "" },
                     options(crate::preferences::PRESETS, &saved.current.preset),
-                    options(crate::preferences::TUNES, &saved.current.tune)
+                    options(crate::preferences::TUNES, &saved.current.tune),
+                    serde_json::to_string(&saved.current.keybindings).unwrap(),
+                    saved.current.packetsize,
+                    saved.current.ping_timeout,
+                    saved.current.max_bitrate,
+                    saved.current.min_threads,
+                    options(
+                        if cfg!(windows) {
+                            &["auto", "software", "amdvce"]
+                        } else {
+                            &["auto", "software"]
+                        },
+                        &saved.current.encoder
+                    )
                 );
                 if saved.previous.is_some() {
                     body += &form(
@@ -736,6 +880,7 @@ impl Admin {
                     "Restart host",
                 );
                 body += "</section>";
+                body += &unavailable;
                 "Settings"
             }
             "/grants" => {
@@ -788,7 +933,17 @@ impl Admin {
                 }
                 body += "</section>";
                 body += "<p><a href=/stop>Stop host…</a></p>";
+                body += &crate::capabilities::repairs(std::env::consts::OS);
+                body += "<p><a href=/close-apps>Close running applications…</a></p>";
                 "Diagnostics"
+            }
+            "/close-apps" => {
+                body += &form(
+                    "/close-apps",
+                    "<p>All applications started by this host and their session grants will end.</p>",
+                    "Confirm close applications",
+                );
+                "Close applications"
             }
             "/stop" => {
                 if !post {
