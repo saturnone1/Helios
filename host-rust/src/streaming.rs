@@ -89,6 +89,7 @@ impl Format {
 }
 /// Each handshake gets independent media sockets, control connect data and an opaque RTSP session.
 pub struct Streams {
+    media: crate::preferences::Media,
     ports: [UdpSocket; 3],
     peer_ip: IpAddr,
     token: String,
@@ -100,11 +101,15 @@ pub struct Streams {
     pub(crate) stop: Arc<AtomicBool>,
 }
 impl Streams {
-    pub fn new((ip, peer_ip): (IpAddr, IpAddr)) -> io::Result<Self> {
+    pub fn new(
+        (ip, peer_ip): (IpAddr, IpAddr),
+        media: crate::preferences::Media,
+    ) -> io::Result<Self> {
         let mut random = [0; 20];
         rand_bytes(&mut random)?;
         let bind = || UdpSocket::bind((ip, 0));
         Ok(Self {
+            media,
             ports: [bind()?, bind()?, bind()?],
             peer_ip,
             token: hex::encode(&random[..8]),
@@ -206,7 +211,12 @@ impl Drop for Children {
     }
 }
 /// Bind internal RTP readers before starting FFmpeg. Local operator configuration selects capture devices.
-fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Result<Children> {
+fn producers(
+    format: Format,
+    target: Target,
+    inputs: &[UdpSocket; 2],
+    media: &crate::preferences::Media,
+) -> io::Result<Children> {
     let ffmpeg =
         env::var_os("SUNSHINE_FFMPEG").ok_or(io::Error::other("configure SUNSHINE_FFMPEG"))?;
     let mut children = Children(vec![]);
@@ -391,7 +401,7 @@ fn producers(format: Format, target: Target, inputs: &[UdpSocket; 2]) -> io::Res
         };
     let encoder = if hardware { "h264_amf" } else { "libx264" };
     if !hardware {
-        video.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+        video.args(["-preset", &media.preset, "-tune", &media.tune]);
     }
     println!("encoder {encoder}");
     video.args([
@@ -477,6 +487,7 @@ impl Drop for Runtime {
     }
 }
 struct Runtime {
+    media: crate::preferences::Media,
     children: Children,
     inputs: [UdpSocket; 2],
     outputs: [UdpSocket; 2],
@@ -526,8 +537,9 @@ impl Runtime {
             },
         )
         .map_err(io::Error::other)?;
-        let children = producers(format, target, &inputs)?;
+        let children = producers(format, target, &inputs, &s.media)?;
         Ok(Self {
+            media: s.media.clone(),
             children,
             inputs,
             outputs,
@@ -579,6 +591,7 @@ impl Runtime {
                     Event::Receive { packet, .. } if connected => {
                         if let Some(event) =
                             input(&self.key, &mut self.control_count, packet.data())
+                                .filter(|event| self.media.permits(event))
                         {
                             #[cfg(windows)]
                             if let Some(held) = &mut self.monitor_input {

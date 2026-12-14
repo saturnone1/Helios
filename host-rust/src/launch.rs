@@ -32,7 +32,10 @@ impl Drop for Session {
 /// Only the local operator selects an executable and its arguments.
 #[derive(Default)]
 pub struct Launches {
-    pub command: Vec<String>,
+    /// Emit the legacy stdin operator session selector only in console mode.
+    pub console: bool,
+    pub media: crate::preferences::Media,
+    pub catalog: crate::catalog::Catalog,
     sessions: Vec<Session>,
     used: HashSet<[u8; 32]>,
 }
@@ -52,6 +55,7 @@ impl Launches {
     /// Start the configured target and reserve a fresh traffic key for encrypted RTSP.
     pub fn start(
         &mut self,
+        app_id: u32,
         encoded: &str,
         owner: [u8; 32],
         keyid: u32,
@@ -67,19 +71,30 @@ impl Launches {
         {
             return Err(io::Error::other("reservation unavailable"));
         }
-        let (program, args) = self
+        let app = self
+            .catalog
+            .entries
+            .get(&app_id)
+            .ok_or(io::Error::other("unknown application"))?;
+        let (program, args) = app
             .command
             .split_first()
             .ok_or(io::Error::other("no configured target"))?;
-        let streams = crate::streaming::Streams::new(route)?;
-        let child = Command::new(program)
+        let streams = crate::streaming::Streams::new(route, self.media.clone())?;
+        let mut command = Command::new(program);
+        if !app.directory.is_empty() {
+            command.current_dir(&app.directory);
+        }
+        let child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         self.used.insert(fingerprint);
-        println!("transfer-session {}", hex::encode(fingerprint));
+        if self.console {
+            println!("transfer-session {}", hex::encode(fingerprint));
+        }
         static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.sessions.push(Session {
             alias: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -98,12 +113,18 @@ impl Launches {
         Ok(())
     }
     /// Return aliases and device fingerprints for live grant destinations.
-    pub fn playing(&mut self) -> Vec<(u64, String)> {
+    pub fn playing(&mut self) -> Vec<(u64, String, String)> {
         self.reap();
         self.sessions
             .iter()
             .filter(|session| session.streams.playing())
-            .map(|session| (session.alias, hex::encode(session.owner)))
+            .map(|session| {
+                (
+                    session.alias,
+                    hex::encode(session.owner),
+                    session.transfers.lock().unwrap().scope(),
+                )
+            })
             .collect()
     }
     /// List exact owners and scopes available to the local operator.
@@ -264,10 +285,14 @@ mod tests {
     #[test]
     fn encrypted_exchange() {
         let mut launches = Launches {
-            command: vec![
-                std::env::current_exe().unwrap().to_str().unwrap().into(),
-                "--list".into(),
-            ],
+            catalog: crate::catalog::Catalog::open(
+                std::path::Path::new("unused-test-directory"),
+                &[
+                    std::env::current_exe().unwrap().to_str().unwrap().into(),
+                    "--list".into(),
+                ],
+            )
+            .unwrap(),
             ..Default::default()
         };
         let key = [3; 16];
@@ -276,7 +301,7 @@ mod tests {
             std::net::Ipv4Addr::LOCALHOST.into(),
         );
         launches
-            .start(&hex::encode(key), [1; 32], 0, route)
+            .start(1, &hex::encode(key), [1; 32], 0, route)
             .unwrap();
         let request =
             encrypt_record(&key, 1, b'C', b"OPTIONS * RTSP/1.0\r\nCSeq: 9\r\n\r\n").unwrap();
@@ -301,7 +326,7 @@ mod tests {
         assert!(launches.sessions.is_empty());
         assert!(
             launches
-                .start(&hex::encode(key), [1; 32], 0, route)
+                .start(1, &hex::encode(key), [1; 32], 0, route)
                 .is_err()
         );
     }

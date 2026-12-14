@@ -1,11 +1,14 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
 mod admin;
+mod catalog;
+mod events;
 mod granted;
 mod launch;
 #[cfg(windows)]
 mod lifetime;
 mod packet;
 mod pairing;
+mod preferences;
 mod profile;
 mod streaming;
 mod target;
@@ -33,11 +36,29 @@ enum Decision {
     Pin([u8; 4]),
     Shutdown,
 }
+/// Device details reported alongside a host-assigned, single-use pairing request.
+#[derive(Clone, Default)]
+struct PeerDetails {
+    name: String,
+    address: String,
+    fingerprint: Option<String>,
+}
+impl std::fmt::Display for PeerDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "device={:?} peer={} certificate={}",
+            self.name,
+            self.address,
+            self.fingerprint.as_deref().unwrap_or("invalid")
+        )
+    }
+}
 /// Serializes pending pair ownership, expiry and shutdown.
 #[derive(Default)]
 struct State {
     next: u64,
-    pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>, String)>,
+    pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>, PeerDetails)>,
     stopping: bool,
     restart: bool,
     launches: launch::Launches,
@@ -47,7 +68,7 @@ impl State {
     fn register(
         &mut self,
         deadline: Instant,
-        identity: String,
+        identity: PeerDetails,
     ) -> Option<(u64, mpsc::Receiver<Decision>)> {
         if self.stopping || self.pending.len() >= 8 {
             return None;
@@ -206,7 +227,7 @@ fn serve(
                 }
                 let transfer = {
                     let mut st = state.lock().unwrap();
-                    if st.stopping {
+                    if st.stopping || !pairing.lock().unwrap().enabled(peer) {
                         None
                     } else {
                         st.launches
@@ -249,7 +270,9 @@ fn serve(
         .filter_map(|arg| arg.split_once('='))
         .collect();
     let value = |key: &str| args.get(key).copied().unwrap_or("");
-    let owner = if let Transport::Authenticated(id) = transport {
+    let owner = if let Transport::Authenticated(id) = transport
+        && pairing.lock().unwrap().enabled(id)
+    {
         Some(id)
     } else {
         None
@@ -266,17 +289,19 @@ fn serve(
             xml(&mut s, 200, "<cancel>1</cancel>")
         }
         "/launch" if let Some(owner) = owner => {
-            let valid = value("appid") == "1"
+            let app_id = value("appid").parse::<u32>().unwrap_or(0);
+            let valid = app_id != 0
                 && value("corever").parse::<u32>().is_ok_and(|v| v >= 1)
                 && value("rikeyid")
                     .parse::<i64>()
                     .is_ok_and(|n| (-2147483648..=4294967295).contains(&n));
+            let mut host_state = state.lock().unwrap();
             let started = valid
-                && state
-                    .lock()
-                    .unwrap()
+                && pairing.lock().unwrap().enabled(owner)
+                && host_state
                     .launches
                     .start(
+                        app_id,
                         value("rikey"),
                         owner,
                         value("rikeyid").parse::<i64>().unwrap_or_default() as u32,
@@ -286,6 +311,14 @@ fn serve(
                         println!("launch failed device={} error={error}", hex::encode(owner))
                     })
                     .is_ok();
+            events::record(
+                if started {
+                    "Application started"
+                } else {
+                    "Application launch failed"
+                },
+                None,
+            );
             println!("launch {}", if started { 200 } else { 503 });
             if started {
                 xml(
@@ -300,11 +333,7 @@ fn serve(
                 xml(&mut s, 503, "<gamesession>0</gamesession>")
             }
         }
-        "/applist" if protected => xml(
-            &mut s,
-            200,
-            "<App><AppTitle>Desktop</AppTitle><ID>1</ID><IsHdrSupported>0</IsHdrSupported></App>",
-        ),
+        "/applist" if protected => xml(&mut s, 200, &state.lock().unwrap().launches.catalog.xml()),
         "/serverinfo" => {
             println!("serverinfo");
             xml(
@@ -319,15 +348,15 @@ fn serve(
         }
         "/pair" if query.split('&').any(|arg| arg == "phrase=getservercert") => {
             let end = Instant::now() + Duration::from_secs(30);
-            let identity = format!(
-                "device={:?} peer={} certificate={}",
-                value("uniqueid"),
-                socket.peer_addr()?,
-                pairing::fingerprint(value("clientcert")).unwrap_or_else(|| "invalid".into())
-            );
+            let identity = PeerDetails {
+                name: value("uniqueid").to_owned(),
+                address: socket.peer_addr()?.to_string(),
+                fingerprint: pairing::fingerprint(value("clientcert")),
+            };
             let Some((key, rx)) = state.lock().unwrap().register(end, identity.clone()) else {
                 return xml(&mut s, 503, "<paired>0</paired>");
             };
+            events::record("Pairing requested", Some(key));
             println!("pending {key} {identity} expires_in=30s");
             let result = rx.recv_timeout(end.saturating_duration_since(Instant::now()));
             state.lock().unwrap().pending.remove(&key);
@@ -359,6 +388,7 @@ fn serve(
                 501 => "PIN required; enrollment declined",
                 _ => "host stopped",
             };
+            events::record(outcome, Some(key));
             println!("pair {key} {identity} {outcome} status={code}");
             xml(&mut s, code, "<paired>0</paired>")
         }
@@ -443,7 +473,10 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
         next: *next,
         ..State::default()
     }));
-    state.lock().unwrap().launches.command = args[3..].to_vec();
+    state.lock().unwrap().launches.console = !web;
+    state.lock().unwrap().launches.catalog =
+        catalog::Catalog::open(Path::new(&args[1]), &args[3..])?;
+    state.lock().unwrap().launches.media = preferences::Saved::load(Path::new(&args[1]))?.current;
     let admin = if web {
         if management.is_none() {
             *management = Some(Arc::new(
@@ -588,6 +621,7 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
             control.lock().unwrap().stop();
         });
     }
+    events::record("Host listeners ready", None);
     println!(
         "ready {bind}:{port} rtsp {} host={hostname:?}; enter help for commands",
         port + 21
@@ -672,7 +706,10 @@ mod tests {
             for _ in 0..256 {
                 x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
                 if x >> 63 == 0 {
-                    let r = state.register(Instant::now() + Duration::from_secs(30), String::new());
+                    let r = state.register(
+                        Instant::now() + Duration::from_secs(30),
+                        PeerDetails::default(),
+                    );
                     assert_eq!(r.is_some(), requests.len() < 8);
                     if let Some((k, rx)) = r {
                         assert!(requests.insert(k, rx).is_none())
@@ -690,13 +727,17 @@ mod tests {
             for rx in requests.into_values() {
                 assert!(matches!(rx.recv(), Ok(Decision::Shutdown)))
             }
-            assert!(state.register(Instant::now(), String::new()).is_none());
+            assert!(
+                state
+                    .register(Instant::now(), PeerDetails::default())
+                    .is_none()
+            );
         }
     }
     #[test]
     fn late_approval() {
         let mut s = State::default();
-        let (k, _rx) = s.register(Instant::now(), String::new()).unwrap();
+        let (k, _rx) = s.register(Instant::now(), PeerDetails::default()).unwrap();
         assert!(!s.decide(k, Decision::Approve));
     }
 }

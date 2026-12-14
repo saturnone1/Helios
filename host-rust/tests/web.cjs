@@ -1,93 +1,352 @@
 //! Exercise the Rust management listener with a disposable profile and Chromium.
-const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
-const fs = require('node:fs/promises');
-const os = require('node:os');
-const path = require('node:path');
-const net = require('node:net');
-const {pathToFileURL} = require('node:url');
-const {randomInt,randomBytes} = require('node:crypto');
-const {chromium} = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const net = require("node:net");
+const { pathToFileURL } = require("node:url");
+const { randomInt, randomBytes } = require("node:crypto");
+const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 
 async function ports() {
-  for (let attempt=0;attempt<50;attempt++) {
-    const base=randomInt(24000,60000), sockets=[];
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const base = randomInt(24000, 60000),
+      sockets = [];
     try {
-      for (const offset of [-5,0,1,21]) {
-        const s=net.createServer();
-        await new Promise((ok,fail)=>s.once('error',fail).listen(base+offset,'127.0.0.1',ok));
+      for (const offset of [-5, 0, 1, 21]) {
+        const s = net.createServer();
+        await new Promise((ok, fail) =>
+          s.once("error", fail).listen(base + offset, "127.0.0.1", ok)
+        );
         sockets.push(s);
       }
       return base;
-    } catch {} finally {for(const s of sockets) await new Promise(ok=>s.close(ok));}
+    } catch {
+    } finally {
+      for (const s of sockets) await new Promise((ok) => s.close(ok));
+    }
   }
-  throw Error('No free port group');
+  throw Error("No free port group");
 }
 
-(async()=>{
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sun105-'));
-  const base=await ports(),pass=randomBytes(24).toString('hex');
-  const host=spawn(path.resolve(process.argv[2]),['--web',root,String(base)],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+(async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "sun105-"));
+  const base = await ports(),
+    pass = randomBytes(24).toString("hex");
+  const host = spawn(
+    path.resolve(process.argv[2]),
+    ["--web", root, String(base)],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+  );
   let browser;
   try {
-    const ready=new Promise((ok,fail)=>{
-      host.once('exit',code=>fail(Error('Host exited '+code)));
-      host.stdout.on('data',d=>{if(d.toString().includes('ready '))ok();});
-      host.stderr.on('data',()=>{});
+    const ready = new Promise((ok, fail) => {
+      host.once("exit", (code) => fail(Error("Host exited " + code)));
+      host.stdout.on("data", (d) => {
+        if (d.toString().includes("ready ")) ok();
+      });
+      host.stderr.on("data", () => {});
     });
     await ready;
-    const address='http://'+(await fs.readFile(path.join(root,'host.id'),'utf8'))+'.localhost:'+(base+1);
-    browser=await chromium.launch({executablePath:process.env.BROWSER_EXE,headless:true});
-    const signedContext=await browser.newContext();const page=await signedContext.newPage();page.setDefaultTimeout(6000);
-    await page.goto(pathToFileURL(path.join(root,'open-sunshine.html')).href);
-    await page.getByRole('button',{name:'Set up Sunshine'}).click();
-    await page.getByRole('link',{name:'Create your administrator account'}).click();
-    await page.locator('[name=user]').fill('operator');
-    await page.locator('[name=password]').fill(pass);
-    await page.locator('[name=confirm]').fill(pass);
-    await page.getByRole('button',{name:'Create account'}).click();
-    async function login(){
-      await page.goto(address+'/login');await page.locator('[name=user]').fill('operator');
-      await page.locator('[name=password]').fill(pass);await page.getByRole('button',{name:'Sign in'}).click();
-      await page.getByRole('heading',{name:'Home',exact:true}).waitFor();
+    const address =
+      "http://" +
+      (await fs.readFile(path.join(root, "host.id"), "utf8")) +
+      ".localhost:" +
+      (base + 1);
+    browser = await chromium.launch({
+      executablePath: process.env.BROWSER_EXE,
+      headless: true,
+    });
+    const signedContext = await browser.newContext();
+    const page = await signedContext.newPage();
+    page.setDefaultTimeout(6000);
+    await page.goto(pathToFileURL(path.join(root, "open-sunshine.html")).href);
+    await page.getByRole("button", { name: "Set up Sunshine" }).click();
+    await page
+      .getByRole("link", { name: "Create your administrator account" })
+      .click();
+    await page.locator("[name=user]").fill("operator");
+    await page.locator("[name=password]").fill(pass);
+    await page.locator("[name=confirm]").fill(pass);
+    await page.getByRole("button", { name: "Create account" }).click();
+    async function login() {
+      await page.goto(address + "/login");
+      await page.locator("[name=user]").fill("operator");
+      await page.locator("[name=password]").fill(pass);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
     }
     await login();
-    const post=async(p,url,fields)=>{const tab=await p.context().newPage();await tab.goto(address);const reply=tab.waitForResponse(r=>r.request().method()==='POST');await tab.evaluate(([url,fields])=>{const form=document.createElement('form');form.method='post';form.action=url;for(const [k,v] of Object.entries(fields)){const i=document.createElement('input');i.name=k;i.value=v;form.append(i);}document.body.append(form);form.submit();},[url,fields]);const status=(await reply).status();await tab.close();return status;};
-    const anonymous=await browser.newContext();
-    const anon=await anonymous.newPage();await anon.goto(address);assert.equal(await post(anon,'/config',{action:'save',name:'Denied'}),403);
+    const post = async (p, url, fields) => {
+      const tab = await p.context().newPage();
+      await tab.goto(address);
+      const reply = tab.waitForResponse((r) => r.request().method() === "POST");
+      await tab.evaluate(
+        ([url, fields]) => {
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = url;
+          for (const [k, v] of Object.entries(fields)) {
+            const i = document.createElement("input");
+            i.name = k;
+            i.value = v;
+            form.append(i);
+          }
+          document.body.append(form);
+          form.submit();
+        },
+        [url, fields]
+      );
+      const status = (await reply).status();
+      await tab.close();
+      return status;
+    };
+    const anonymous = await browser.newContext();
+    const anon = await anonymous.newPage();
+    await anon.goto(address);
+    assert.equal(
+      await post(anon, "/config", { action: "save", name: "Denied" }),
+      403
+    );
     await anonymous.close();
-    for(const url of ['/apps','/clients','/grants','/config','/troubleshooting','/password','/logout']) {
-      assert.equal((await page.goto(address+url)).status(),200);
+    for (const url of [
+      "/apps",
+      "/clients",
+      "/grants",
+      "/config",
+      "/troubleshooting",
+      "/password",
+      "/logout",
+    ]) {
+      assert.equal((await page.goto(address + url)).status(), 200);
     }
-    const pending=['Living-room','Studio'].map(id=>fetch('http://127.0.0.1:'+base+'/pair?phrase=getservercert&uniqueid='+id).then(r=>r.text()).catch(()=>null));
-    await page.goto(address+'/pin');await page.getByRole('radio').nth(1).waitFor();
-    assert.equal(await page.locator('input:checked').count(),0);
-    for(const width of [390,1280]){
-      await page.setViewportSize({width,height:width===390?844:900});
-      await page.getByRole('radio').first().focus();await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('Tab');assert.equal(await page.locator(':focus').getAttribute('name'),'pin');
-      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-      if(process.argv[3]) await page.screenshot({path:path.join(process.argv[3],'pin-'+width+'.png'),fullPage:true});
+    const pending = ["Living-room", "Studio"].map((id) =>
+      fetch(
+        "http://127.0.0.1:" + base + "/pair?phrase=getservercert&uniqueid=" + id
+      )
+        .then((r) => r.text())
+        .catch(() => null)
+    );
+    for (let i = 0; i < 50; i++) {
+      await page.goto(address + "/pin");
+      if ((await page.getByRole("radio").count()) === 2) break;
+      await page.waitForTimeout(100);
     }
-    const selected=await page.locator(':checked').inputValue();
-    await page.getByRole('button',{name:'Decline selected device'}).click();
-    const stale=await post(page,'/pin',{request:selected,action:'decline'});
-    assert.equal(stale,409);
-    await page.getByRole('radio').check();await page.getByRole('button',{name:'Decline selected device'}).click();
-    await Promise.all(pending);
-    await page.goto(address+'/config');
-    await page.getByLabel('Discovery hostname').fill('Studio Host');
-    await page.getByRole('button',{name:'Save hostname'}).click();
-    assert.equal(await page.locator('strong').last().innerText(),'Sunshine Rust Sandbox');
-    await page.getByRole('button',{name:'Restart host'}).click();
-    await new Promise(ok=>setTimeout(ok,600));await login();
-    await page.goto(address+'/config');assert.equal(await page.locator('strong').last().innerText(),'Studio Host');
-    await page.goto(address+'/logout');await page.getByRole('button',{name:'Sign out'}).click();
-    assert.equal(await post(page,'/config',{action:'save',name:'Denied'}),403);
-    console.log('PASS browser setup, authentication, navigation, two pending selections, stale refusal, focus, responsive layout, save/restart readiness, logout');
-  }finally{
-    if(browser)await browser.close();
-    if(host.exitCode===null){const ended=new Promise(ok=>host.once('exit',ok));host.kill();await ended;}
-    await fs.rm(root,{recursive:true,force:true});
+    await page.getByRole("radio").nth(1).waitFor();
+    assert.equal(await page.locator("input:checked").count(), 0);
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.getByRole("radio").first().focus();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.locator(":focus").getAttribute("name"), "pin");
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth
+        )
+      );
+      if (process.argv[3])
+        await page.screenshot({
+          path: path.join(process.argv[3], "pin-" + width + ".png"),
+          fullPage: true,
+        });
+    }
+    const selected = await page.locator(":checked").inputValue();
+    await page.getByRole("button", { name: "Decline selected device" }).click();
+    const stale = await post(page, "/pin", {
+      request: selected,
+      action: "decline",
+    });
+    assert.equal(stale, 409);
+    await page.getByRole("radio").check();
+    await page.getByRole("button", { name: "Decline selected device" }).click();
+    for (const reply of await Promise.all(pending))
+      assert(reply && reply.includes('status_code="403"'));
+    await page.goto(address + "/apps");
+    await page.getByText("Add application", { exact: true }).click();
+    const create = page.locator("details[open]");
+    await create.getByLabel("Name", { exact: true }).fill("Browser fixture");
+    await create
+      .getByLabel("Executable")
+      .fill(process.env.SUNSHINE_TEST_PYTHON || process.execPath);
+    await create
+      .getByLabel("Arguments")
+      .fill(
+        process.env.SUNSHINE_TEST_PYTHON
+          ? [path.join(__dirname, "window_media.py"), "--target", root].join(
+              "\n"
+            )
+          : "--version"
+      );
+    await create.getByRole("button", { name: "Save application" }).click();
+    await page.getByRole("heading", { name: "Browser fixture" }).waitFor();
+    assert.equal(
+      await post(page, "/apps", { id: "2", revision: "0", action: "delete" }),
+      409
+    );
+    if (process.env.SUNSHINE_TEST_CLIENT) {
+      const peer = path.join(root, "browser-peer"),
+        target = "127.0.0.1:" + base;
+      const client = (args) =>
+        spawn(process.env.SUNSHINE_TEST_CLIENT, args, {
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+      const pin = String(randomInt(10000)).padStart(4, "0");
+      const enrollment = client(["--pair", target, peer]);
+      const paired = new Promise((ok) => enrollment.once("exit", ok));
+      enrollment.stdin.end(pin);
+      for (let i = 0; i < 40; i++) {
+        await page.goto(address + "/pin");
+        if (await page.getByRole("radio").count()) break;
+        await page.waitForTimeout(100);
+      }
+      await page.getByRole("radio").check();
+      await page.locator("[name=pin]:visible").fill(pin);
+      await page.getByRole("button", { name: "Verify PIN" }).click();
+      assert.equal(await paired, 0);
+      await page.goto(address + "/clients");
+      assert(await page.getByText("Certificate fingerprint").count());
+      const list = client(["--applist", target, peer]);
+      let apps = "";
+      list.stdout.on("data", (b) => (apps += b.toString()));
+      assert.equal(await new Promise((ok) => list.once("exit", ok)), 0);
+      assert(apps.includes("Browser fixture"));
+      if (process.env.SUNSHINE_TEST_PYTHON) {
+        const play = client([
+          "--capture-app",
+          target,
+          peer,
+          "2",
+          path.join(root, "capture"),
+        ]);
+        const captured = new Promise((ok) => play.once("exit", ok));
+        await page.goto(address + "/grants");
+        for (
+          let i = 0;
+          i < 60 && !(await page.locator("[name=session]").count());
+          i++
+        ) {
+          await page.waitForTimeout(100);
+          await page.reload();
+        }
+        const alias = await page.locator("[name=session]").inputValue();
+        await page
+          .getByLabel("Access until session ends")
+          .selectOption("grant-destination");
+        await page.getByLabel("Absolute path").fill(root);
+        await page.getByRole("button", { name: "Grant access" }).click();
+        assert(
+          (await page.locator("[role=status]").innerText()).includes(
+            "Access granted"
+          )
+        );
+        assert.equal(await captured, 0);
+        assert.equal(
+          await post(page, "/grants", {
+            scope: "grant-destination",
+            session: alias,
+            path: root,
+          }),
+          409
+        );
+      }
+      async function canList() {
+        const proc = client(["--applist", target, peer]);
+        proc.stdout.resume();
+        return (await new Promise((ok) => proc.once("exit", ok))) === 0;
+      }
+      await page.goto(address + "/clients");
+      await page.getByRole("button", { name: "Disable device" }).click();
+      assert.equal(await canList(), false);
+      await page.getByRole("button", { name: "Enable device" }).click();
+      assert.equal(await canList(), true);
+      await page.getByText("Unpair device", { exact: true }).click();
+      await page.getByRole("button", { name: "Confirm unpair device" }).click();
+      assert.equal(await canList(), false);
+    }
+    await page.goto(address + "/apps");
+    const row = page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Browser fixture" }) });
+    await row.getByText("Edit application", { exact: true }).click();
+    await row.getByLabel("Name", { exact: true }).fill("Renamed fixture");
+    await row.getByRole("button", { name: "Save application" }).click();
+    const renamed = page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Renamed fixture" }) });
+    await renamed.getByText("Delete application", { exact: true }).click();
+    await renamed.getByRole("button", { name: "Confirm deletion" }).click();
+    assert.equal(
+      await page.getByRole("heading", { name: "Renamed fixture" }).count(),
+      0
+    );
+    await page.goto(address + "/config");
+    await page.getByLabel("Find a setting").fill("sw_preset");
+    await page.getByRole("button", { name: "Search settings" }).click();
+    await page
+      .getByRole("link", { name: "Software preset (sw_preset)" })
+      .click();
+    await page.getByLabel("Preset", { exact: true }).selectOption("veryfast");
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    await page
+      .getByText("Saved stream settings are waiting for a restart.")
+      .waitFor();
+    await page
+      .getByRole("button", { name: "Restore previous stream settings" })
+      .click();
+    assert.equal(
+      await page.getByLabel("Preset", { exact: true }).inputValue(),
+      "ultrafast"
+    );
+    await page.getByLabel("Discovery hostname").fill("Studio Host");
+    await page.getByRole("button", { name: "Save hostname" }).click();
+    assert.equal(
+      await page.locator("strong").last().innerText(),
+      "Sunshine Rust Sandbox"
+    );
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await new Promise((ok) => setTimeout(ok, 600));
+    await login();
+    await page.goto(address + "/config");
+    assert.equal(
+      await page.locator("strong").last().innerText(),
+      "Studio Host"
+    );
+    await page.goto(address + "/troubleshooting");
+    await page.getByLabel("Search log").fill("Hostname saved");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    assert(
+      (await page.locator("main").innerText()).includes(
+        "seconds ago · Hostname saved"
+      )
+    );
+    await page.goto(address + "/logout");
+    await page.getByRole("button", { name: "Sign out" }).click();
+    assert.equal(
+      await post(page, "/config", { action: "save", name: "Denied" }),
+      403
+    );
+    if (process.env.SUNSHINE_TEST_CLIENT)
+      console.log(
+        "PASS enrolled Rust client, paired app list, disable/enable and unpair"
+      );
+    if (process.env.SUNSHINE_TEST_CLIENT && process.env.SUNSHINE_TEST_PYTHON)
+      console.log("PASS playing-session grant and expired-session denial");
+    console.log(
+      "PASS browser setup, authentication, navigation, two pending selections, stale refusal, focus, responsive layout, save/restart readiness, logout"
+    );
+  } finally {
+    if (browser) await browser.close();
+    if (host.exitCode === null) {
+      const ended = new Promise((ok) => host.once("exit", ok));
+      host.kill();
+      await ended;
+    }
+    await fs.rm(root, { recursive: true, force: true });
   }
-})().catch(err=>{console.error(err.message);process.exitCode=1;});
+})().catch((err) => {
+  console.error(err.message);
+  process.exitCode = 1;
+});

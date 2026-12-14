@@ -37,6 +37,7 @@ pub struct Pairing {
     cert: X509,
     dir: PathBuf,
     clients: Vec<X509>,
+    dormant: Vec<X509>,
     active: BTreeMap<String, Exchange>,
 }
 /// A client must complete each step once before expiry.
@@ -95,16 +96,22 @@ impl Pairing {
         if !key.public_eq(cert.public_key()?.as_ref()) {
             return Err(rejected());
         }
-        let clients = match fs::read(dir.join("clients.pem")) {
-            Ok(bytes) => X509::stack_from_pem(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(e),
+        let read = |name: &str| -> io::Result<Vec<X509>> {
+            match fs::read(dir.join(name)) {
+                Ok(bytes) if bytes.is_empty() => Ok(vec![]),
+                Ok(bytes) => Ok(X509::stack_from_pem(&bytes)?),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+                Err(e) => Err(e),
+            }
         };
+        let clients = read("clients.pem")?;
+        let dormant = read("disabled-clients.pem")?;
         Ok(Self {
             key,
             cert,
             dir: dir.into(),
             clients,
+            dormant,
             active: BTreeMap::new(),
         })
     }
@@ -126,11 +133,82 @@ impl Pairing {
         Ok(b.build())
     }
     /// List fingerprints of certificates that completed enrollment.
-    pub fn devices(&self) -> io::Result<Vec<String>> {
+    pub fn devices(&self) -> io::Result<Vec<(String, bool)>> {
         self.clients
             .iter()
-            .map(|cert| Ok(hex::encode(openssl::sha::sha256(&cert.to_der()?))))
+            .map(|c| (c, true))
+            .chain(
+                self.dormant
+                    .iter()
+                    .filter(|c| !self.clients.contains(c))
+                    .map(|c| (c, false)),
+            )
+            .map(|(cert, enabled)| Ok((hex::encode(sha256(&cert.to_der()?)), enabled)))
             .collect()
+    }
+    /// Keep the active PEM compatible with older hosts. Write the inactive copy before disabling.
+    pub fn change_device(&mut self, fingerprint: &str, action: &str) -> io::Result<Vec<[u8; 32]>> {
+        let selected = |c: &X509| -> bool {
+            action == "forget-all"
+                || c.to_der()
+                    .is_ok_and(|der| hex::encode(sha256(&der)) == fingerprint)
+        };
+        let targets: Vec<_> = self
+            .clients
+            .iter()
+            .chain(&self.dormant)
+            .filter(|c| selected(c))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return Err(io::Error::other("Device list changed."));
+        }
+        let mut clients = self.clients.clone();
+        let mut dormant = self.dormant.clone();
+        match action {
+            "disable" if clients.iter().any(selected) => {
+                for c in &targets {
+                    if !dormant.contains(c) {
+                        dormant.push(c.clone());
+                    }
+                }
+                clients.retain(|c| !selected(c));
+            }
+            "enable" if !clients.iter().any(selected) => {
+                clients.push(targets[0].clone());
+            }
+            "forget" | "forget-all" => {
+                dormant.retain(|c| !selected(c));
+                clients.retain(|c| !selected(c));
+            }
+            _ => return Err(io::Error::other("Device state changed.")),
+        }
+        let persist = |name: &str, certs: &[X509]| -> io::Result<()> {
+            let mut pem = vec![];
+            for cert in certs {
+                pem.extend(cert.to_pem()?);
+            }
+            super::profile::replace(
+                &self.dir.join(name),
+                std::str::from_utf8(&pem).map_err(|_| rejected())?,
+            )
+        };
+        if dormant != self.dormant {
+            persist("disabled-clients.pem", &dormant)?;
+            self.dormant = dormant;
+        }
+        if clients != self.clients {
+            persist("clients.pem", &clients)?;
+            self.clients = clients;
+        }
+        self.active.retain(|_, exchange| !selected(&exchange.cert));
+        targets.iter().map(|c| Ok(sha256(&c.to_der()?))).collect()
+    }
+    /// Recheck the presenting device after receiving a request and before launching.
+    pub fn enabled(&self, owner: [u8; 32]) -> bool {
+        self.clients
+            .iter()
+            .any(|c| c.to_der().is_ok_and(|der| sha256(&der) == owner))
     }
     /// Confirm that the TLS peer itself is an enrolled leaf.
     pub fn trusted(&self, peer: &X509) -> bool {
@@ -141,6 +219,7 @@ impl Pairing {
         self.active.retain(|id, e| {
             let live = e.end > Instant::now();
             if !live {
+                super::events::record("Pairing proof expired", Some(e.request));
                 println!(
                     "pair {} expired during verification device={id:?}",
                     e.request
@@ -169,6 +248,9 @@ impl Pairing {
         }
         salt.extend(pin);
         let cert = X509::from_pem(&hex::decode(cert).map_err(|_| rejected())?)?;
+        if self.dormant.contains(&cert) && !self.clients.contains(&cert) {
+            return Err(rejected());
+        }
         let pubkey = cert.public_key()?;
         if pubkey.rsa()?.size() != 256 || !cert.verify(&pubkey)? {
             return Err(rejected());
@@ -196,6 +278,7 @@ impl Pairing {
         }
         let result = self.advance_exchange(id, step, input, e);
         if result.is_err() {
+            super::events::record("Pairing proof rejected", Some(request));
             println!("pair {request} rejected device={id:?} stage={step}");
         }
         result
@@ -254,6 +337,7 @@ impl Pairing {
                     )?;
                     self.clients.push(e.cert);
                 }
+                super::events::record("Device enrolled", Some(request));
                 println!("pair {request} enrolled device={id:?}");
                 return Ok("<paired>1</paired>".into());
             }

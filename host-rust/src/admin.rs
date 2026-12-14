@@ -32,7 +32,7 @@ fn secret() -> io::Result<String> {
     Ok(hex::encode(bytes))
 }
 /// Escape untrusted values in HTML text and quoted attributes.
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -142,7 +142,11 @@ pub fn start(
 /// Render or mutate the authenticated host. Form values are never logged.
 impl Admin {
     fn request(&mut self, mut r: Request) -> io::Result<()> {
-        let path = r.url().to_string();
+        let (path, query) = r.url().split_once('?').unwrap_or((r.url(), ""));
+        let path = path.to_owned();
+        let query: Fields = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
         let post = r.method() == &Method::Post;
         let mut status = 200;
         let mut cookie = None;
@@ -267,7 +271,12 @@ impl Admin {
             cookie = Some("__Host-sunshine=".into());
             redirect("/login", &mut location)
         } else {
-            self.view(&path, post, &fields, &mut status)?
+            self.view(
+                &path,
+                post,
+                if post { &fields } else { &query },
+                &mut status,
+            )?
         };
         if location.is_some() {
             status = 303;
@@ -333,13 +342,67 @@ impl Admin {
         let mut note = String::new();
         if post {
             note = match path {
+                "/apps" => {
+                    let id = if f.contains_key("id") {
+                        Some(val("id").parse().unwrap_or(0))
+                    } else {
+                        None
+                    };
+                    let app = (val("action") != "delete").then(|| crate::catalog::App {
+                        name: val("name").into(),
+                        directory: val("directory").into(),
+                        command: std::iter::once(val("program").to_owned())
+                            .chain(val("args").lines().map(str::to_owned))
+                            .collect(),
+                    });
+                    match self.state.lock().unwrap().launches.catalog.edit(
+                        &self.dir,
+                        val("revision").parse().unwrap_or(u64::MAX),
+                        id,
+                        app,
+                    ) {
+                        Ok(()) => "Application list saved.",
+                        Err(e) => {
+                            *status = 409;
+                            return Ok(page(
+                                "Applications",
+                                path,
+                                &format!(
+                                    "<p role=status>{}</p><a href=/apps>Reload applications</a>",
+                                    esc(&e.to_string())
+                                ),
+                                true,
+                            ));
+                        }
+                    }
+                }
                 "/stop" => {
                     self.state.lock().unwrap().stop();
-                    "Host stopped."
+                    "Shutdown requested."
                 }
                 "/config" => match val("action") {
+                    "media" | "undo-media" => {
+                        let media = (val("action") == "media").then(|| crate::preferences::Media {
+                            preset: val("sw_preset").into(),
+                            tune: val("sw_tune").into(),
+                            keyboard: f.contains_key("keyboard"),
+                            mouse: f.contains_key("mouse"),
+                        });
+                        match crate::preferences::Saved::update(
+                            &self.dir,
+                            val("revision").parse().unwrap_or(u64::MAX),
+                            media,
+                        ) {
+                            Ok(()) => "Saved. Restart to apply.",
+                            Err(_) => {
+                                *status = 409;
+                                "Settings changed or are invalid. Reload settings and retry."
+                            }
+                        }
+                    }
                     "restart" => {
                         let mut st = self.state.lock().unwrap();
+                        super::events::record("Restart requested", None);
                         st.restart = true;
                         st.stop();
                         "Restart requested. Sign in again to check the active hostname."
@@ -348,7 +411,10 @@ impl Admin {
                         &self.dir,
                         (val("action") == "save").then_some(val("name")),
                     ) {
-                        Ok(()) => "Saved. Restart to apply.",
+                        Ok(()) => {
+                            super::events::record("Hostname saved", None);
+                            "Saved. Restart to apply."
+                        }
                         Err(_) => "Save failed. Check the hostname and try again.",
                     },
                     _ => "Unknown action.",
@@ -379,6 +445,28 @@ impl Admin {
                         _ => {
                             *status = 400;
                             "Select a device and enter its four-digit PIN to verify."
+                        }
+                    }
+                }
+                "/clients" => {
+                    let mut host = self.state.lock().unwrap();
+                    match self
+                        .pairs
+                        .lock()
+                        .unwrap()
+                        .change_device(val("device"), val("action"))
+                    {
+                        Ok(owners) => {
+                            if val("action") != "enable" {
+                                for owner in owners {
+                                    host.launches.cancel(owner);
+                                }
+                            }
+                            "Device list updated."
+                        }
+                        Err(_) => {
+                            *status = 409;
+                            "Unable to update this device. Refresh the list."
                         }
                     }
                 }
@@ -438,19 +526,34 @@ impl Admin {
             "/pin" => {
                 let st = self.state.lock().unwrap();
                 let mut rows = String::new();
+                let mut panels = String::new();
+                let mut styles = String::new();
                 for (id, (end, _, device)) in &st.pending {
-                    if *end > Instant::now() {
-                        rows += &format!(
-                            "<label class=device><input required type=radio name=request value='{id}'> {} · request {id}</label>",
-                            esc(device)
-                        );
+                    if *end <= Instant::now() {
+                        continue;
                     }
+                    let label = if device.name.is_empty() {
+                        "Unnamed device"
+                    } else {
+                        &device.name
+                    };
+                    rows += &format!(
+                        "<label class=request><input id=request-{id} type=radio name=selection value='{id}'><span><strong>{}</strong><br><span class=device>{}</span><br>Request {id} · {} seconds remaining at refresh</span></label>",
+                        esc(label),
+                        esc(&device.address),
+                        end.saturating_duration_since(Instant::now()).as_secs()
+                    );
+                    panels += &format!(
+                        "<form class=pin-panel id=pin-{id} method=post><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>Decline selected device</button></form>"
+                    );
+                    styles +=
+                        &format!("main:has(#request-{id}:checked) #pin-{id}{{display:block}}");
                 }
                 if rows.is_empty() {
                     body += "<p>No pending requests. Start pairing in Moonlight, then refresh.</p>";
                 } else {
                     body += &format!(
-                        "<form method=post><fieldset><legend>Choose a pending device</legend>{rows}</fieldset><label>Four-digit PIN<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>Decline selected device</button></form>"
+                        "<style>{styles}</style><fieldset><legend>Choose a pending device</legend>{rows}</fieldset>{panels}"
                     );
                 }
                 body += "<p><a href='/pin'>Refresh requests</a></p>";
@@ -461,29 +564,123 @@ impl Admin {
                 if devices.is_empty() {
                     body += "<p>No devices have completed pairing.</p>";
                 }
-                for d in devices {
-                    body +=
-                        &format!("<section class=device>Certificate fingerprint<br>{d}</section>");
+                if !devices.is_empty() {
+                    body += &format!(
+                        "<details><summary>Unpair all devices</summary>{}</details>",
+                        form(
+                            "/clients",
+                            "<input type=hidden name=action value=forget-all>",
+                            "Confirm unpair all devices"
+                        )
+                    );
+                }
+                for (d, enabled) in devices {
+                    let action = if enabled { "disable" } else { "enable" };
+                    body += &format!(
+                        "<section class=device>Certificate fingerprint<br>{d}<p>{}</p><form method=post><input type=hidden name=device value='{d}'><button name=action value='{action}'>{}</button></form><details><summary>Unpair device</summary>{}</details></section>",
+                        if enabled { "Enabled" } else { "Disabled" },
+                        if enabled {
+                            "Disable device"
+                        } else {
+                            "Enable device"
+                        },
+                        form(
+                            "/clients",
+                            &format!(
+                                "<input type=hidden name=device value='{d}'><input type=hidden name=action value=forget>"
+                            ),
+                            "Confirm unpair device"
+                        )
+                    );
                 }
                 "Paired devices"
             }
             "/apps" => {
                 let st = self.state.lock().unwrap();
-                let target = st
-                    .launches
-                    .command
-                    .first()
-                    .map(|s| esc(s))
-                    .unwrap_or_else(|| "No launch target configured".into());
+                let catalog = &st.launches.catalog;
+                let query = val("q").to_lowercase();
                 body += &format!(
-                    "<section><h2>Desktop</h2><p>Application ID 1</p><p>{target}</p></section>"
+                    "<form method=get><label>Search applications<input type=search name=q value='{}'></label><button>Search</button></form>",
+                    esc(val("q"))
+                );
+                if !catalog
+                    .entries
+                    .values()
+                    .any(|app| app.name.to_lowercase().contains(&query))
+                {
+                    body += "<p>No matching applications.</p>";
+                }
+                let editor = |id: Option<u32>, app: &crate::catalog::App| {
+                    let id_field = id
+                        .map(|k| format!("<input type=hidden name=id value='{k}'>"))
+                        .unwrap_or_default();
+                    let fields = format!(
+                        "<input type=hidden name=revision value='{}'>{id_field}<label>Name<input required maxlength=128 name=name value='{}'></label><label>Executable<input required name=program value='{}'></label><label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Working folder<input name=directory value='{}'></label>",
+                        catalog.revision,
+                        esc(&app.name),
+                        esc(app.command.first().map(String::as_str).unwrap_or("")),
+                        esc(&app
+                            .command
+                            .iter()
+                            .skip(1)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n")),
+                        esc(&app.directory)
+                    );
+                    form("/apps", &fields, "Save application")
+                };
+                for (id, app) in &catalog.entries {
+                    if !app.name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    body += &format!(
+                        "<section><h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Delete application</summary>{}</details></section>",
+                        esc(&app.name),
+                        editor(Some(*id), app),
+                        form(
+                            "/apps",
+                            &format!(
+                                "<input type=hidden name=id value='{id}'><input type=hidden name=revision value='{}'><input type=hidden name=action value=delete>",
+                                catalog.revision
+                            ),
+                            "Confirm deletion"
+                        )
+                    );
+                }
+                body += &format!(
+                    "<section><details><summary>Add application</summary>{}</details></section>",
+                    editor(None, &crate::catalog::App::default())
                 );
                 "Applications"
             }
             "/config" => {
+                let search = val("q").to_lowercase();
+                body += &format!(
+                    "<form method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
+                    esc(val("q"))
+                );
+                if !search.is_empty() {
+                    let mut found = 0;
+                    for (key, label, section) in [
+                        ("sunshine_name", "Discovery hostname", "hostname"),
+                        ("keyboard", "Keyboard", "input"),
+                        ("mouse", "Mouse", "input"),
+                        ("sw_preset", "Software preset", "sw_preset"),
+                        ("sw_tune", "Software tuning", "sw_tune"),
+                    ] {
+                        if key.contains(&search) || label.to_lowercase().contains(&search) {
+                            body += &format!("<p><a href='#{section}'>{label} ({key})</a></p>");
+                            found += 1;
+                        }
+                    }
+                    if found == 0 {
+                        body += "<p>No matching settings.</p>";
+                    }
+                }
                 let saved = fs::read_to_string(self.dir.join("hostname"))?;
                 body += &format!(
-                    "<section><p>Active hostname: <strong>{}</strong></p><form method=post><label>Discovery hostname<input required maxlength=63 name=name value='{}'></label><button name=action value=save>Save hostname</button></form>",
+                    "<section><p>Active hostname: <strong>{}</strong></p><form method=post><label>Discovery hostname<input required maxlength=63 id=hostname name=name value='{}'></label><button name=action value=save>Save hostname</button></form>",
                     esc(&self.name),
                     esc(&saved)
                 );
@@ -493,6 +690,45 @@ impl Admin {
                         "<input type=hidden name=action value=restore>",
                         "Restore previous hostname",
                     );
+                }
+                body += "</section>";
+                let saved = crate::preferences::Saved::load(&self.dir)?;
+                let active = self.state.lock().unwrap().launches.media.clone();
+                let options = |values: &[&str], current: &str| {
+                    values
+                        .iter()
+                        .map(|v| {
+                            format!(
+                                "<option {}>{v}</option>",
+                                if *v == current { "selected" } else { "" }
+                            )
+                        })
+                        .collect::<String>()
+                };
+                body += &format!(
+                    "<section><form method=post><input type=hidden name=revision value='{}'><h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><button name=action value=media>Save stream settings</button></form>",
+                    saved.revision,
+                    if saved.current.keyboard {
+                        "checked"
+                    } else {
+                        ""
+                    },
+                    if saved.current.mouse { "checked" } else { "" },
+                    options(crate::preferences::PRESETS, &saved.current.preset),
+                    options(crate::preferences::TUNES, &saved.current.tune)
+                );
+                if saved.previous.is_some() {
+                    body += &form(
+                        "/config",
+                        &format!(
+                            "<input type=hidden name=action value=undo-media><input type=hidden name=revision value='{}'>",
+                            saved.revision
+                        ),
+                        "Restore previous stream settings",
+                    );
+                }
+                if active != saved.current {
+                    body += "<p>Saved stream settings are waiting for a restart.</p>";
                 }
                 body += &form(
                     "/config",
@@ -507,9 +743,10 @@ impl Admin {
                 if sessions.is_empty() {
                     body += "<p>No playing sessions.</p>";
                 }
-                for (id, device) in sessions {
+                for (id, device, scope) in sessions {
                     body += &format!(
-                        "<section><h2>Session S{id}</h2><p class=device>Device {device}</p>{}</section>",
+                        "<section><h2>Session S{id}</h2><p class=device>Device {device}</p><p>{}</p>{}</section>",
+                        esc(&scope),
                         form(
                             "/grants",
                             &format!(
@@ -534,6 +771,22 @@ impl Admin {
                         "not found"
                     }
                 );
+                body += &format!(
+                    "<section><h2>Recent host events</h2><form method=get><label>Search log<input type=search name=q value='{}'></label><button>Search</button></form>",
+                    esc(val("q"))
+                );
+                let events = super::events::recent(val("q"));
+                if events.is_empty() {
+                    body += "<p>No matching events.</p>";
+                }
+                for (time, event) in events {
+                    body += &format!(
+                        "<p>{} seconds ago · {}</p>",
+                        time.elapsed().unwrap_or_default().as_secs(),
+                        esc(&event)
+                    );
+                }
+                body += "</section>";
                 body += "<p><a href=/stop>Stop host…</a></p>";
                 "Diagnostics"
             }
