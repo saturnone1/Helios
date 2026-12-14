@@ -5,6 +5,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let scope = args.next().ok_or("missing target PID")?;
     initialize_mta().ok()?;
+    if scope == "--check-endpoint" {
+        let id = std::env::var("SUNSHINE_AUDIO_ENDPOINT")?;
+        let device = wasapi::DeviceEnumerator::new()?.get_device(&id)?;
+        if !matches!(device.get_direction(), Direction::Render) {
+            return Err("endpoint must be a render device".into());
+        }
+        return Ok(());
+    }
     if scope == "--endpoints" {
         let devices = wasapi::DeviceEnumerator::new()?.get_device_collection(Direction::Render)?;
         for i in 0..devices.get_nbr_devices()? {

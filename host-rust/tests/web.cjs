@@ -81,7 +81,11 @@ async function verifyCadence(exe) {
     {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, SUNSHINE_BROWSER_URL_ONLY: "1" },
+      env: {
+        ...process.env,
+        SUNSHINE_BROWSER_URL_ONLY: "1",
+        SUNSHINE_ALLOWED_AUDIO_ENDPOINT: "sun105-missing-render-endpoint",
+      },
     }
   );
   let browser;
@@ -194,6 +198,70 @@ async function verifyCadence(exe) {
       await post(anon, "/config", { action: "save", name: "Denied" }),
       403
     );
+    assert.equal(await post(anon, "/appearance", { palette: "dracula" }), 403);
+    assert.equal(await anon.locator("html").getAttribute("data-theme"), "auto");
+    await page.goto(address + "/apps");
+    async function selectTheme(id) {
+      await page.locator("details.appearance summary").click();
+      const picker = page.locator("#palette");
+      assert.equal(await picker.locator("option").count(), 23);
+      await picker.selectOption(id);
+      await picker.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(
+        await page.locator(":focus").evaluate((el) => el.tagName),
+        "BUTTON"
+      );
+      await Promise.all([
+        page.waitForNavigation(),
+        page.keyboard.press("Enter"),
+      ]);
+      assert.equal(new URL(page.url()).pathname, "/apps");
+      return page.locator("html").getAttribute("data-theme");
+    }
+    assert.equal(await selectTheme("dracula"), "dracula");
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.equal(
+        await page
+          .locator("html")
+          .evaluate((el) => getComputedStyle(el).colorScheme),
+        "dark"
+      );
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth
+        )
+      );
+      if (process.argv[3])
+        await page.screenshot({
+          path: path.join(process.argv[3], "theme-" + width + ".png"),
+        });
+    }
+    await anon.reload();
+    assert.equal(await anon.locator("html").getAttribute("data-theme"), "auto");
+    await page.reload();
+    assert.equal(
+      await page.locator("html").getAttribute("data-theme"),
+      "dracula"
+    );
+    assert.equal(await post(page, "/appearance", { palette: "unknown" }), 400);
+    assert(
+      !["auto", "random", "dracula"].includes(await selectTheme("random"))
+    );
+    assert.equal(await selectTheme("auto"), "auto");
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme });
+      assert.equal(
+        await page
+          .locator("html")
+          .evaluate((el) => getComputedStyle(el).colorScheme),
+        colorScheme
+      );
+    }
+    console.log(
+      "PASS theme selection, keyboard apply, OS preference and independent browser profiles"
+    );
     await anonymous.close();
     for (const url of [
       "/apps",
@@ -206,6 +274,15 @@ async function verifyCadence(exe) {
     ]) {
       assert.equal((await page.goto(address + url)).status(), 200);
     }
+    if (process.env.SUNSHINE_TEST_QT_CLIENT) {
+      await require("./qt-applist.cjs")({ root, address, base, page, login });
+    }
+    await page.goto(address + "/pin");
+    await page.getByText("Watch for pairing requests").click();
+    assert.equal(await page.locator("meta[http-equiv=refresh]").count(), 1);
+    await page.getByText("Stop checking").click();
+    assert.equal(await page.locator("meta[http-equiv=refresh]").count(), 0);
+    await page.getByText("Watch for pairing requests").click();
     const pending = ["Living-room", "Studio"].map((id) =>
       fetch(
         "http://127.0.0.1:" + base + "/pair?phrase=getservercert&uniqueid=" + id
@@ -213,12 +290,8 @@ async function verifyCadence(exe) {
         .then((r) => r.text())
         .catch(() => null)
     );
-    for (let i = 0; i < 50; i++) {
-      await page.goto(address + "/pin");
-      if ((await page.getByRole("radio").count()) === 2) break;
-      await page.waitForTimeout(100);
-    }
-    await page.getByRole("radio").nth(1).waitFor();
+    await page.getByRole("radio").nth(1).waitFor({ timeout: 12000 });
+    assert.equal(await page.locator("meta[http-equiv=refresh]").count(), 0);
     assert.equal(await page.locator("input:checked").count(), 0);
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -237,7 +310,7 @@ async function verifyCadence(exe) {
           fullPage: true,
         });
     }
-    const selected = await page.locator(":checked").inputValue();
+    const selected = await page.locator("input:checked").inputValue();
     await page.getByRole("button", { name: "Decline selected device" }).click();
     const stale = await post(page, "/pin", {
       request: selected,
@@ -333,6 +406,18 @@ async function verifyCadence(exe) {
           : page.locator("li").filter({ hasText: "nvenc_preset" });
       assert((await match.innerText()).includes(korean.config[key]));
     }
+    await page.goto(address + "/apps");
+    await page.locator("details.appearance summary").click();
+    assert.equal(
+      await page.locator("#palette option[value=dracula]").innerText(),
+      korean.navbar.theme_dracula
+    );
+    await page.goto(address + "/clients");
+    await page
+      .getByText(korean.troubleshooting.unpair_single_no_devices, {
+        exact: true,
+      })
+      .waitFor();
     await page.goto(address + "/apps");
     await page.getByText(korean.apps.add_new, { exact: true }).click();
     await page
@@ -713,19 +798,22 @@ async function verifyCadence(exe) {
           windowsHide: true,
           stdio: ["pipe", "pipe", "ignore"],
         });
-      const pin = String(randomInt(10000)).padStart(4, "0");
-      const enrollment = client(["--pair", target, peer]);
-      const paired = new Promise((ok) => enrollment.once("exit", ok));
-      enrollment.stdin.end(pin);
-      for (let i = 0; i < 40; i++) {
-        await page.goto(address + "/pin");
-        if (await page.getByRole("radio").count()) break;
-        await page.waitForTimeout(100);
+      async function enroll(directory) {
+        const pin = String(randomInt(10000)).padStart(4, "0");
+        const enrollment = client(["--pair", target, directory]);
+        const paired = new Promise((ok) => enrollment.once("exit", ok));
+        enrollment.stdin.end(pin);
+        for (let i = 0; i < 40; i++) {
+          await page.goto(address + "/pin");
+          if (await page.getByRole("radio").count()) break;
+          await page.waitForTimeout(100);
+        }
+        await page.getByRole("radio").check();
+        await page.locator("[name=pin]:visible").fill(pin);
+        await page.getByRole("button", { name: "Verify PIN" }).click();
+        assert.equal(await paired, 0);
       }
-      await page.getByRole("radio").check();
-      await page.locator("[name=pin]:visible").fill(pin);
-      await page.getByRole("button", { name: "Verify PIN" }).click();
-      assert.equal(await paired, 0);
+      await enroll(peer);
       await page.goto(address + "/clients");
       assert(await page.getByText("Certificate fingerprint").count());
       const list = client(["--applist", target, peer]);
@@ -1002,10 +1090,76 @@ async function verifyCadence(exe) {
           "PASS negotiated HEVC and AV1 through paired capture, decoded both, restored H.264 advertisement"
         );
       }
-      async function canList() {
-        const proc = client(["--applist", target, peer]);
+      async function canList(directory = peer) {
+        const proc = client(["--applist", target, directory]);
         proc.stdout.resume();
         return (await new Promise((ok) => proc.once("exit", ok))) === 0;
+      }
+      if (process.platform === "win32" && process.env.SUNSHINE_TEST_PYTHON) {
+        await page.goto(address + "/config");
+        if (!(await page.locator("#stream_audio").isChecked())) {
+          await page.locator("#stream_audio").check();
+          await page
+            .getByRole("button", { name: "Save stream settings" })
+            .click();
+          await restart();
+          await page.goto(address + "/config");
+        }
+        const sink = page.locator("select#audio_sink");
+        await sink.selectOption("sun105-missing-render-endpoint");
+        await page.locator("#external_audio").check();
+        await page.locator("#stream_audio").check();
+        await page
+          .getByRole("button", { name: "Save stream settings" })
+          .click();
+        await restart();
+        await page.goto(address + "/config");
+        assert.equal(await sink.inputValue(), "sun105-missing-render-endpoint");
+        assert(await page.locator("#external_audio").isChecked());
+        const noSink = client([
+          "--capture-app",
+          target,
+          peer,
+          "2",
+          path.join(root, "absent-endpoint"),
+        ]);
+        noSink.stdout.resume();
+        const limit = setTimeout(() => noSink.kill(), 25000);
+        try {
+          const code = await new Promise((ok) => noSink.once("exit", ok));
+          assert(code !== null && code !== 0);
+        } finally {
+          clearTimeout(limit);
+          noSink.kill();
+        }
+        await page
+          .getByRole("button", { name: "Restore previous stream settings" })
+          .click();
+        await restart();
+        await page.goto(address + "/config");
+        assert.equal(await sink.inputValue(), "");
+        assert.equal(await page.locator("#external_audio").isChecked(), false);
+        const recoveredDir = path.join(root, "recovered-audio");
+        const recoveredMedia = client([
+          "--capture-app",
+          target,
+          peer,
+          "2",
+          recoveredDir,
+        ]);
+        recoveredMedia.stdout.resume();
+        assert.equal(
+          await new Promise((ok) => recoveredMedia.once("exit", ok)),
+          0
+        );
+        assert(
+          (await fs.stat(path.join(recoveredDir, "audio.s16le"))).size > 0
+        );
+        assert((await fs.stat(path.join(recoveredDir, "video.h264"))).size > 0);
+        assert(await canList());
+        console.log(
+          "PASS explicit unavailable WASAPI endpoint prevented capture, rollback restored the default route"
+        );
       }
       const stateData = JSON.parse(
         await fs.readFile(path.join(root, "current.devices.json"), "utf8")
@@ -1033,9 +1187,42 @@ async function verifyCadence(exe) {
       assert.equal(await canList(), false);
       await page.getByRole("button", { name: "Enable device" }).click();
       assert.equal(await canList(), true);
+      const revisionField = page.locator("input[name=revision]");
+      const oldRevision = await revisionField.inputValue();
+      const secondPeer = path.join(root, "second-peer");
+      await enroll(secondPeer);
+      assert.equal(
+        await post(page, "/clients", {
+          action: "forget-all",
+          revision: oldRevision,
+        }),
+        409
+      );
+      await page.goto(address + "/clients");
+      assert.equal(
+        await page.getByRole("button", { name: "Disable device" }).count(),
+        2
+      );
+      assert(await canList());
+      await page.getByText("Unpair all devices", { exact: true }).click();
+      await page
+        .getByRole("button", { name: "Confirm unpair all devices" })
+        .click();
+      await page.getByText("No devices have completed pairing.").waitFor();
+      assert.equal(await canList(), false);
+      const removed = client(["--applist", target, secondPeer]);
+      removed.stdout.resume();
+      assert.notEqual(await new Promise((ok) => removed.once("exit", ok)), 0);
+      const finalPeer = path.join(root, "single-removal");
+      await enroll(finalPeer);
+      assert(await canList(finalPeer));
+      await page.goto(address + "/clients");
+      console.log(
+        "PASS stale bulk removal preserves two devices and current confirmation revokes both"
+      );
       await page.getByText("Unpair device", { exact: true }).click();
       await page.getByRole("button", { name: "Confirm unpair device" }).click();
-      assert.equal(await canList(), false);
+      assert.equal(await canList(finalPeer), false);
     }
     await page.goto(address + "/apps");
     const row = page

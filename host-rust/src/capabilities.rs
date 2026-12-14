@@ -27,6 +27,10 @@ static LABELS: LazyLock<serde_json::Value> = LazyLock::new(|| {
 pub fn label(key: &str) -> &str {
     LABELS["config"][key].as_str().unwrap_or(key)
 }
+/// Read the legacy English name for a palette, including its spelling and accents.
+pub fn theme_label(key: &str) -> &str {
+    LABELS["navbar"][key].as_str().unwrap_or(key)
+}
 /// Describe the concrete limitation for one settings family.
 fn reason(group: &str) -> &'static str {
     match group {
@@ -104,6 +108,8 @@ pub fn settings(query: &str, windows: bool, locale: &crate::locale::Catalog) -> 
                     || key == "high_resolution_scrolling"
                     || key == "capture"
                     || key == "adapter_name"
+                    || key == "audio_sink"
+                    || key == "external_audio"
                     || key == "minimum_fps_target"
                     || key == "always_send_scancodes"))
             {

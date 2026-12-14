@@ -83,9 +83,38 @@ fn uploaded_png<'a>(data: &'a [u8], boundary: &str) -> io::Result<&'a [u8]> {
         .strip_suffix(suffix.as_bytes())
         .ok_or_else(bad)
 }
+/// Identifiers from the legacy theme menu, kept stable for browser-local preferences.
+const THEMES: &[&str] = &[
+    "auto",
+    "dark",
+    "ember",
+    "midnight",
+    "moonlight",
+    "nord",
+    "slate",
+    "dracula",
+    "mocha",
+    "rose-pine",
+    "light",
+    "forest",
+    "indigo",
+    "lavender",
+    "monochrome",
+    "ocean",
+    "rose",
+    "sunshine",
+    "alucard",
+    "latte",
+    "ember-light",
+    "rose-pine-dawn",
+];
+fn theme(value: &str) -> Option<&'static str> {
+    THEMES.iter().copied().find(|&id| id == value)
+}
 /// Frame the page using stable routes and a keyboard-accessible navigation bar.
 fn page(
     locale: &crate::locale::Catalog,
+    palette: &str,
     title: &str,
     path: &str,
     body: &str,
@@ -109,10 +138,27 @@ fn page(
             esc(locale.label("Sign out"))
         ));
     }
+    let mut appearance = String::new();
+    if authenticated {
+        let label = esc(locale.text("navbar", "toggle_theme", "Appearance"));
+        let apply = esc(locale.text("_common", "apply", "Apply"));
+        appearance = format!(
+            "<details class=appearance><summary>{label}</summary><form method=post action=/appearance><input type=hidden name=return_to value='{}'><label for=palette>{label}</label><select id=palette name=palette>",
+            esc(path)
+        );
+        for id in THEMES.iter().copied().chain(["random"]) {
+            let key = format!("theme_{}", id.replace('-', "_"));
+            let name = locale.text("navbar", &key, crate::capabilities::theme_label(&key));
+            let selected = if id == palette { "selected" } else { "" };
+            appearance += &format!("<option value='{id}' {selected}>{}</option>", esc(name));
+        }
+        appearance += &format!("</select><button>{apply}</button></form></details>");
+    }
     format!(
-        "<!doctype html><html lang='{}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}</style><header><div><strong>Sunshine</strong><nav aria-label='Host management'>{nav}</nav></div></header><main><h1>{title}</h1>{body}</main></html>",
+        "<!doctype html><html lang='{}' data-theme='{palette}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}{}</style><header><div><strong>Sunshine</strong><nav aria-label='Host management'>{nav}</nav>{appearance}</div></header><main><h1>{title}</h1>{body}</main></html>",
         esc(&locale.language),
-        include_str!("admin.css")
+        include_str!("admin.css"),
+        include_str!("themes.css")
     )
 }
 /// Generate a same-origin form.
@@ -121,6 +167,7 @@ fn form(path: &str, fields: &str, label: &str) -> String {
 }
 /// Keep browser credentials and state scoped to this profile and host generation.
 struct Admin {
+    palette: &'static str,
     locale: crate::locale::Catalog,
     host: String,
     account: PathBuf,
@@ -183,12 +230,13 @@ pub fn start(
         );
         profile::replace(
             &dir.join("open-sunshine.html"),
-            &page(&locale, "Welcome", "", &body, false),
+            &page(&locale, "auto", "Welcome", "", &body, false),
         )?;
         bootstrap = Some(nonce);
     }
     println!("management http://{host}/");
     let mut admin = Admin {
+        palette: "auto",
         locale,
         host,
         account,
@@ -213,7 +261,7 @@ pub fn start(
 /// Render or mutate the authenticated host. Form values are never logged.
 impl Admin {
     fn page(&self, title: &str, path: &str, body: &str, authenticated: bool) -> String {
-        page(&self.locale, title, path, body, authenticated)
+        page(&self.locale, self.palette, title, path, body, authenticated)
     }
     fn request(&mut self, mut r: Request) -> io::Result<()> {
         let (path, query) = r.url().split_once('?').unwrap_or((r.url(), ""));
@@ -231,6 +279,10 @@ impl Admin {
             .map(str::trim)
             .collect::<Vec<_>>();
         let owns = |name: &str, v: &str| cookies.contains(&format!("__Host-{name}={v}").as_str());
+        self.palette = cookies
+            .iter()
+            .find_map(|entry| theme(entry.strip_prefix("__Host-palette=")?))
+            .unwrap_or("auto");
         let signed = self
             .session
             .as_ref()
@@ -437,6 +489,36 @@ impl Admin {
                     false,
                 )
             }
+        } else if path == "/appearance" && post {
+            let selected = if val("palette") == "random" {
+                let choices: Vec<_> = THEMES
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != "auto" && *id != self.palette)
+                    .collect();
+                let mut byte = [0; 1];
+                rand::rand_bytes(&mut byte).map_err(io::Error::other)?;
+                Some(choices[usize::from(byte[0]) % choices.len()])
+            } else {
+                theme(val("palette"))
+            };
+            if let Some(id) = selected {
+                cookie = Some(format!("__Host-palette={id}; Max-Age=31536000"));
+                let dest = val("return_to");
+                let target = NAV
+                    .iter()
+                    .find(|(url, _)| *url == dest)
+                    .map(|(url, _)| *url)
+                    .unwrap_or(match dest {
+                        "/password" => "/password",
+                        "/logout" => "/logout",
+                        _ => "/",
+                    });
+                redirect(target, &mut location)
+            } else {
+                status = 400;
+                self.page("Appearance", "/", "<p>Choose a listed theme.</p>", true)
+            }
         } else if path == "/logout" && post {
             self.session = None;
             cookie = Some("__Host-sunshine=".into());
@@ -605,7 +687,7 @@ impl Admin {
                             }
                         }
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            hardware,locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            hardware,locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,audio_sink:val("audio_sink").into(),external_audio:f.contains_key("external_audio"),stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -693,7 +775,7 @@ impl Admin {
                         .pairs
                         .lock()
                         .unwrap()
-                        .change_device(val("device"), val("action"))
+                        .change_device(val("device"), val("action"), val("revision"))
                     {
                         Ok(owners) => {
                             if val("action") != "enable" {
@@ -784,7 +866,7 @@ impl Admin {
                         continue;
                     }
                     let label = if device.name.is_empty() {
-                        "Unnamed device"
+                        self.locale.text("pin", "unknown_device", "Unnamed device")
                     } else {
                         &device.name
                     };
@@ -805,6 +887,20 @@ impl Admin {
                         &format!("main:has(#request-{id}:checked) #pin-{id}{{display:block}}");
                 }
                 if rows.is_empty() {
+                    if !post && val("watch") == "1" {
+                        let pending = esc(self.locale.text(
+                            "pin",
+                            "no_pending_pairings",
+                            "No pending requests.",
+                        ));
+                        let html = self.page("PIN pairing",path,&format!("<p>{pending}</p><p>Checking every five seconds. <a href='/pin'>Stop checking</a></p>"),true);
+                        return Ok(html.replacen(
+                            "<title>",
+                            "<meta http-equiv=refresh content='5;url=/pin?watch=1'><title>",
+                            1,
+                        ));
+                    }
+                    body += "<p><a href='/pin?watch=1'>Watch for pairing requests</a></p>";
                     body += &format!(
                         "<p>{}</p>",
                         esc(self.locale.text(
@@ -828,14 +924,29 @@ impl Admin {
             "/clients" => {
                 let devices = self.pairs.lock().unwrap().devices()?;
                 if devices.is_empty() {
-                    body += "<p>No devices have completed pairing.</p>";
+                    body += &format!(
+                        "<p>{}</p>",
+                        esc(self.locale.text(
+                            "troubleshooting",
+                            "unpair_single_no_devices",
+                            "No devices have completed pairing."
+                        ))
+                    );
                 }
                 if !devices.is_empty() {
                     body += &format!(
-                        "<details><summary>Unpair all devices</summary>{}</details>",
+                        "<details><summary>{}</summary>{}</details>",
+                        esc(self.locale.text(
+                            "troubleshooting",
+                            "unpair_all",
+                            "Unpair all devices"
+                        )),
                         form(
                             "/clients",
-                            "<input type=hidden name=action value=forget-all>",
+                            &format!(
+                                "<input type=hidden name=action value=forget-all><input type=hidden name=revision value='{}'>",
+                                crate::pairing::Pairing::inventory_revision(&devices)
+                            ),
                             "Confirm unpair all devices"
                         )
                     );
@@ -1040,6 +1151,8 @@ impl Admin {
                                 "minimum_fps_target",
                             ),
                             ("adapter_name", "Graphics adapter", "adapter_name"),
+                            ("audio_sink", "Audio sink", "audio_sink"),
+                            ("external_audio", "External audio", "audio_sink"),
                             (
                                 "high_resolution_scrolling",
                                 "High-resolution scrolling",
@@ -1133,6 +1246,44 @@ impl Admin {
                     saved.current.key_repeat_delay,
                     saved.current.key_repeat_frequency
                 );
+                if cfg!(windows) {
+                    let mut sinks = std::collections::BTreeSet::new();
+                    for key in ["SUNSHINE_ALLOWED_AUDIO_ENDPOINT", "SUNSHINE_AUDIO_ENDPOINT"] {
+                        if let Ok(id) = std::env::var(key)
+                            && !id.is_empty()
+                        {
+                            sinks.insert(id);
+                        }
+                    }
+                    if !saved.current.audio_sink.is_empty() {
+                        sinks.insert(saved.current.audio_sink.clone());
+                    }
+                    if sinks.is_empty() {
+                        general += "<p id=audio_sink>Audio uses the application process tree. Selecting an external render endpoint requires a launcher-authorized endpoint.</p>";
+                    } else {
+                        general += "<label>Audio sink<select id=audio_sink name=audio_sink><option value=''>Launcher default</option>";
+                        for id in sinks {
+                            let selected = if id == saved.current.audio_sink {
+                                "selected"
+                            } else {
+                                ""
+                            };
+                            general += &format!(
+                                "<option value='{}' {selected}>{}</option>",
+                                esc(&id),
+                                esc(&id)
+                            );
+                        }
+                        general += &format!(
+                            "</select></label><label><input type=checkbox id=external_audio name=external_audio {}> Require explicit external audio sink</label><p>Availability is checked when a session opens the render endpoint. Audio capture stops if an unrelated process uses it.</p>",
+                            if saved.current.external_audio {
+                                "checked"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
                 general += &format!(
                     "<label>{}<select id=locale name=locale>{}</select></label>",
                     esc(self.locale.text("config", "locale", "Management language")),

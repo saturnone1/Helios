@@ -313,8 +313,25 @@ fn producers(
         }
         if media.stream_audio {
             let helper = env::current_exe()?.with_file_name("process-audio.exe");
+            let mut source = Command::new(&helper);
+            if let Some(id) = media.audio_route()? {
+                if !Command::new(&helper)
+                    .arg("--check-endpoint")
+                    .env("SUNSHINE_AUDIO_ENDPOINT", &id)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?
+                    .success()
+                {
+                    return Err(io::Error::other(
+                        "The selected render endpoint is unavailable.",
+                    ));
+                }
+                source.env("SUNSHINE_AUDIO_ENDPOINT", id);
+            }
             children.0.push(
-                Command::new(helper)
+                source
                     .args([&target.pid.to_string(), "stream"])
                     .stdin(Stdio::null())
                     .stderr(Stdio::null())
@@ -741,8 +758,7 @@ impl Runtime {
     ) -> io::Result<Self> {
         #[cfg(windows)]
         if !s.peer_ip.is_loopback()
-            && (env::var_os("SUNSHINE_MONITOR_INDEX").is_some()
-                || env::var_os("SUNSHINE_AUDIO_ENDPOINT").is_some())
+            && (env::var_os("SUNSHINE_MONITOR_INDEX").is_some() || s.media.audio_route()?.is_some())
         {
             return Err(invalid());
         }

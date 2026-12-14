@@ -26,9 +26,9 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 | Workflow | Evidence | Remaining |
 |---|---|---|
 | Setup, sign in, navigation, sign out | Headless Edge on a new real loopback host, using a new private profile. Anonymous settings change rejected before login and after logout. | Cross-browser and platform coverage |
-| Enrollment | Two live requests, keyboard target selection, PIN field bound to the selected ID, stale denial, full Rust Moonlight enrollment, stored certificate | Automatic background updates |
-| Device management | Paired client successfully listed apps, disable denied access, enable restored it and unpair revoked access | Multi-device unpair-all browser verification |
-| Applications | Add, edit, remove, stale editor denial, authenticated client list, and capture from the added app ID. Executable, arguments and working directory are backed by the launch catalog. | Online cover search, elevation, and process-tree exit policies |
+| Enrollment | Two live requests, keyboard target selection, PIN field bound to the selected ID, stale denial, full Rust Moonlight enrollment, stored certificate | Empty-queue watch and explicit device selection are covered in RC.9 below. |
+| Device management | Paired client successfully listed apps, disable denied access, enable restored it and unpair revoked access | RC.9 covers current and stale bulk confirmations below. |
+| Applications | Add, edit, remove, stale editor denial, authenticated client list, and capture from the added app ID. Executable, arguments and working directory are backed by the launch catalog. | The custom legacy cover search returns no online results. Elevation and Linux process-group exit remain open. Windows lifecycle results appear under RC.5. |
 | Settings | Search key and focus editor, persisted hostname, explicit restart followed by fresh sign-in and active hostname check. Software preset save/restore; keyboard and mouse preferences are consumed after control-message authentication. | See per-key inventory below |
 | Diagnostics and lifecycle | Observed bound ports, FFmpeg file check, filtered host events, ready-generation and shutdown routes | Full legacy logs and OS-level actions. The platform recovery contract lists unavailable actions and reasons. |
 | File grants | A real paired client played a synthetic owned window. The browser granted a destination to its session and the same alias was rejected after playback ended. | Cross-platform browser verification |
@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.8 legacy option inventory
+## RC.9 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -216,3 +216,29 @@ Stage directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.8`. T
 | payload/Sunshine-Operator.exe | 4328FAFC472BEE643238A37A8FCBC7526B9182B443DA5DF2A8D54C54F2C307D9 |
 | payload/sunshine-host.exe | 7E0AA5286769AECCAE2419FA2AF7E0B883A8D49AD24B04B73F5B09EB0C06B68D |
 | SHA256SUMS | 5F3964E73879727FDFD2BDBD3EC068234D9BF67F0BA01E1F709F74709F400283 |
+
+
+## Candidate 0.1.0-web-rc.9
+
+The fixture-verified inventory remains **45 of 104**. Of the 59 outstanding settings, six NVENC and three Quick Sync controls have Rust implementations awaiting positive vendor-device evidence. Two Windows audio settings now have Rust routing and an actual absent-device test. Selecting a real dedicated endpoint still needs a disposable audio fixture. The other 48 keys have no verified working Rust control. Each row identifies the legacy parser, runtime consumer and outstanding dependency in [the control trace](WEB-CONTROL-TRACE.md).
+
+| Workflow | RC.9 evidence | Remaining verification |
+|---|---|---|
+| Audio routing | The authenticated browser saved an explicitly permitted synthetic endpoint ID, selected external audio and restarted. The real Windows helper queried WASAPI for that ID. Session startup failed. The browser restored the previous route and restarted. The same paired application then produced H.264 video and decoded PCM on the default process route. Unit tests cover an assigned sink taking precedence in normal mode and an explicitly selected sink taking precedence in external mode. | Play an identifiable signal on a dedicated authorized endpoint, measure the received PCM, then introduce unrelated playback and verify isolation. Linux and macOS need separate routing backends and fixtures. |
+| Pending enrollment | A browser can watch an empty queue or stop watching. The five-second refresh stops when requests arrive. Two synthetic requests appeared with neither selected. Keyboard selection, explicit confirmation and stale refusal use request IDs. | Long-lived and multi-browser use on other operating systems. |
+| Devices | Bulk confirmation carries a digest of the displayed device fingerprints and enabled states. The host checks the digest under the pairing lock. A second device enrolled after the first confirmation was rendered. That confirmation returned 409 and both certificates remained enrolled. A fresh confirmation revoked both clients. | Concurrent enrollment and bulk mutation on other platforms. |
+| Legacy Qt compatibility | The local Windows Qt CLI listed Desktop over authenticated TLS with a freshly generated test client certificate loaded through a named disposable trust profile. After browser revocation, the CLI failed to list Desktop. Each invocation used portable settings, a fresh host list containing only the server certificate pin, disabled discovery and an explicit loopback address. | Qt PIN UI, interactive stock playback, HDR/10-bit and loss recovery remain unverified in this run. The distributed client has only the Windows QPA plugin. Its PIN screen displays the PIN, so this fixture exercised the GUI-free list command. An unmodified upstream release still needs its own provenance and isolated tests. |
+| Appearance and localization | All 21 named legacy palettes plus automatic and random selection are available. Browser tests applied Dracula from the keyboard, navigated back to Applications, checked persistence across reload, checked a second browser profile, and verified dark/light system preference in automatic mode. The fixture checks 390- and 1280-pixel layouts. Palette labels use the existing product catalog. | Previously unmapped Rust-only messages remain in English. Other browsers and OS contrast modes need separate checks. |
+
+The compatibility fixture uses the local Qt binary at `C:/Projects/Workspaces/Display/dist/Moonlight/Moonlight.exe`, SHA-256 `C178C48F8979C50338FE1B5A4FCD1D3D199E812222E311436BC1C54ECEEF33C7`. Its corresponding source is the customized closed-network Moonlight checkout in `C:/Projects/Workspaces/Display/Moonlight`. To include that check, supply `SUNSHINE_TEST_QT_CLIENT` and `SUNSHINE_TEST_OPENSSL` to the browser fixture. The browser audio test sets `SUNSHINE_ALLOWED_AUDIO_ENDPOINT` only on its own child host. This environment variable authorizes selection of one exact Windows render endpoint. The existing `SUNSHINE_AUDIO_ENDPOINT` launcher override remains the assigned route.
+
+Both the direct software-encoder run and the staged AMD AMF launcher run passed. Each used a disposable profile and loopback ports. The staged launcher delivered the private URL during the cold-start conflict and exited successfully after authenticated shutdown. Paired HEVC/AV1 file capture and decoding passed on both encoder paths. The staged Korean checks verified the palette name and empty-device message. Rust tests passed (32 passed, one ignored) and Clippy passed with warnings denied. The stage directory includes keyboard and layout screenshots for PIN, applications, Korean settings and the Dracula palette at 390 and 1280 pixels.
+
+The staged Windows payload is at `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.9/payload`. The adjacent `SHA256SUMS` covers all 17 payload files. Independent RC.9 installation and rollback are pending.
+
+| Artifact | SHA-256 |
+|---|---|
+| Sunshine-Operator.exe | 5334B7CC5BC89B05678371325FB7A70044C430983FC7A2068FAAD8EC795727D3 |
+| sunshine-host.exe | 23B384B4497E4309244CC052D9815E6E8536F9126735D9D4306E7A4C1C439FB3 |
+| process-audio.exe | 36C1D5BD4361DDDAA05B268B825753695E544907249CF4535EFF2FA36F17D9EA |
+| SHA256SUMS | B3ADD490F489BBCA5CF650E3D208A402E2C6FB74D6427E931838F605F5E18EA0 |

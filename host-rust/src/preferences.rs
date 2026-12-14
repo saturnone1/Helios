@@ -46,6 +46,10 @@ pub struct Media {
     pub external_ip: Option<std::net::IpAddr>,
     /// Disable audio capture and transmission for sessions started with these preferences.
     pub stream_audio: bool,
+    /// Exact Windows render endpoint explicitly permitted by the host launcher.
+    pub audio_sink: String,
+    /// Require an explicit external sink for this profile.
+    pub external_audio: bool,
     /// Map right Alt to left Windows when an explicit binding does not supersede it.
     pub rightalt_to_win: bool,
     /// Send sub-notch mouse wheel deltas to Windows applications.
@@ -178,6 +182,8 @@ impl Default for Media {
             global_prep: vec![],
             external_ip: None,
             stream_audio: true,
+            audio_sink: String::new(),
+            external_audio: false,
             rightalt_to_win: false,
             high_resolution_scrolling: true,
             always_send_scancodes: false,
@@ -254,6 +260,11 @@ impl Saved {
                 "Selected H.264 hardware settings failed the local encode probe.",
             ));
         }
+        if next.audio_sink != saved.current.audio_sink
+            || next.external_audio != saved.current.external_audio
+        {
+            next.audio_route()?;
+        }
         if !next.file_state.is_empty() && next.file_state != saved.current.file_state {
             crate::pairing::read_device_state(dir, &next.file_state)?;
         }
@@ -297,6 +308,35 @@ fn safe_filename(name: &str, suffix: &str) -> bool {
         })
 }
 impl Media {
+    /// Check launcher authorization again for each session, including profiles moved between hosts.
+    pub fn audio_route(&self) -> io::Result<Option<String>> {
+        let permitted = std::env::var("SUNSHINE_ALLOWED_AUDIO_ENDPOINT").ok();
+        let previous = std::env::var("SUNSHINE_AUDIO_ENDPOINT").ok();
+        self.resolve_audio(permitted.as_deref(), previous.as_deref())
+    }
+    fn resolve_audio(
+        &self,
+        permitted: Option<&str>,
+        previous: Option<&str>,
+    ) -> io::Result<Option<String>> {
+        if self.audio_sink.is_empty() && !self.external_audio {
+            return Ok(previous.map(str::to_owned));
+        }
+        let sink = self.audio_sink.as_str();
+        if cfg!(windows) && !sink.is_empty() && (Some(sink) == permitted || Some(sink) == previous)
+        {
+            // A launcher-assigned sink takes precedence until external routing is requested.
+            let active = if self.external_audio {
+                sink
+            } else {
+                previous.unwrap_or(sink)
+            };
+            return Ok(Some(active.to_owned()));
+        }
+        Err(io::Error::other(
+            "Selected render endpoint is unavailable to this host.",
+        ))
+    }
     fn valid(&self) -> bool {
         (self.pkey.is_empty() && self.cert.is_empty()
             || safe_filename(&self.pkey, ".key.pem") && safe_filename(&self.cert, ".cert.pem"))
@@ -307,6 +347,10 @@ impl Media {
             && crate::locale::CHOICES
                 .iter()
                 .any(|(id, _)| *id == self.locale)
+            && self.audio_sink.len() <= 512
+            && !self.audio_sink.chars().any(char::is_control)
+            && (!self.external_audio || !self.audio_sink.is_empty())
+            && (cfg!(windows) || self.audio_sink.is_empty())
             && self.hevc_mode <= 2
             && self.av1_mode <= 2
             && self.network.valid()
@@ -380,6 +424,50 @@ impl Media {
 mod tests {
     use super::*;
     /// Old profiles gain conservative defaults and input remapping preserves press/release direction.
+    #[test]
+    fn endpoint_selection_requires_current_launcher_authorization() {
+        let mut media = Media::default();
+        assert_eq!(media.resolve_audio(Some("A"), None).unwrap(), None);
+        assert_eq!(
+            media.resolve_audio(None, Some("B")).unwrap().as_deref(),
+            Some("B")
+        );
+        media.external_audio = true;
+        assert!(!media.valid());
+        assert!(media.resolve_audio(Some("A"), None).is_err());
+        media.audio_sink = "A".into();
+        assert!(media.resolve_audio(None, Some("B")).is_err());
+        if cfg!(windows) {
+            assert!(media.valid());
+            assert_eq!(
+                media.resolve_audio(Some("A"), None).unwrap().as_deref(),
+                Some("A")
+            );
+            assert_eq!(
+                media.resolve_audio(None, Some("A")).unwrap().as_deref(),
+                Some("A")
+            );
+        }
+        if cfg!(windows) {
+            assert_eq!(
+                media
+                    .resolve_audio(Some("A"), Some("assigned"))
+                    .unwrap()
+                    .as_deref(),
+                Some("A")
+            );
+            media.external_audio = false;
+            assert_eq!(
+                media
+                    .resolve_audio(Some("A"), Some("assigned"))
+                    .unwrap()
+                    .as_deref(),
+                Some("assigned")
+            );
+        }
+        media.audio_sink.push('\n');
+        assert!(!media.valid());
+    }
     #[test]
     fn migrate_and_validate_media() {
         let mut m: Media = serde_json::from_str(

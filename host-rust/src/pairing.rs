@@ -223,8 +223,27 @@ impl Pairing {
             .map(|(cert, enabled)| Ok((hex::encode(sha256(&cert.to_der()?)), enabled)))
             .collect()
     }
+    /// Identify the exact set of enrolled fingerprints and their enabled states.
+    pub fn inventory_revision(devices: &[(String, bool)]) -> String {
+        let mut sorted = devices.to_vec();
+        sorted.sort_unstable();
+        let mut hash = openssl::sha::Sha256::new();
+        for (fingerprint, enabled) in sorted {
+            hash.update(fingerprint.as_bytes());
+            hash.update(&[u8::from(enabled)]);
+        }
+        hex::encode(hash.finish())
+    }
     /// Keep the active PEM compatible with older hosts. Write the inactive copy before disabling.
-    pub fn change_device(&mut self, fingerprint: &str, action: &str) -> io::Result<Vec<[u8; 32]>> {
+    pub fn change_device(
+        &mut self,
+        fingerprint: &str,
+        action: &str,
+        revision: &str,
+    ) -> io::Result<Vec<[u8; 32]>> {
+        if action == "forget-all" && Self::inventory_revision(&self.devices()?) != revision {
+            return Err(io::Error::other("Device list changed."));
+        }
         let selected = |c: &X509| -> bool {
             action == "forget-all"
                 || c.to_der()
