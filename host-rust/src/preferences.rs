@@ -23,6 +23,23 @@ pub const TUNES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Media {
+    /// Operator event log severity threshold and optional profile-relative destination.
+    pub min_log_level: u8,
+    pub log_path: String,
+    /// Profile-local JSON application catalog selected for the next host generation.
+    pub file_apps: String,
+    /// Global steps precede application-specific steps unless excluded by the application.
+    pub global_prep: Vec<crate::preparation::Step>,
+    /// Optional informational address in discovery XML.
+    pub external_ip: Option<std::net::IpAddr>,
+    /// Disable audio capture and transmission for sessions started with these preferences.
+    pub stream_audio: bool,
+    /// Map right Alt to left Windows when an explicit binding does not supersede it.
+    pub rightalt_to_win: bool,
+    /// Delay in milliseconds, with zero disabling host-generated key repeats.
+    pub key_repeat_delay: u32,
+    /// Maximum number of host-generated repeats per second.
+    pub key_repeat_frequency: f64,
     /// Explicit H.264 AMF options; absent keys retain the encoder default.
     pub amd: std::collections::BTreeMap<String, String>,
     /// Video bitrate ceiling in kbit/s. Zero keeps the negotiated rate.
@@ -80,6 +97,15 @@ pub fn amd_option<'a>(key: &str, value: &'a str) -> Option<(&'static str, &'a st
 impl Default for Media {
     fn default() -> Self {
         Self {
+            min_log_level: 2,
+            log_path: String::new(),
+            file_apps: "web-apps.json".into(),
+            global_prep: vec![],
+            external_ip: None,
+            stream_audio: true,
+            rightalt_to_win: false,
+            key_repeat_delay: 500,
+            key_repeat_frequency: 24.9,
             amd: Default::default(),
             packetsize: 0,
             ping_timeout: 10000,
@@ -124,6 +150,9 @@ impl Saved {
         if !next.valid() || rev != saved.revision {
             return Err(io::Error::other("Invalid or stale settings"));
         }
+        if next.file_apps != saved.current.file_apps {
+            crate::catalog::Catalog::open_file(dir, &[], &next.file_apps)?;
+        }
         saved.previous = Some(std::mem::replace(&mut saved.current, next));
         saved.revision = saved
             .revision
@@ -135,9 +164,31 @@ impl Saved {
         )
     }
 }
+/// Restrict writable paths to ordinary private-profile files, including Windows device-name rules.
+fn safe_filename(name: &str, suffix: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !stem.is_empty()
+        && name.len() <= 80
+        && name.ends_with(suffix)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        && !matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
 impl Media {
     fn valid(&self) -> bool {
-        self.amd.iter().all(|(k, v)| amd_option(k, v).is_some())
+        self.key_repeat_delay <= 60000
+            && (0.1..=120.0).contains(&self.key_repeat_frequency)
+            && self.min_log_level <= 6
+            && (self.log_path.is_empty() || safe_filename(&self.log_path, ".log"))
+            && (self.file_apps == "web-apps.json" || safe_filename(&self.file_apps, ".apps.json"))
+            && self.global_prep.len() <= 4
+            && self.global_prep.iter().all(|s| s.valid())
+            && self.amd.iter().all(|(k, v)| amd_option(k, v).is_some())
             && (self.packetsize == 0 || self.packetsize >= 256)
             && (100..=600000).contains(&self.ping_timeout)
             && self.keybindings.len().is_multiple_of(2)
@@ -169,6 +220,10 @@ impl Media {
                 .find(|pair| pair[0] == code)
         {
             crate::target::Input::Key(pair[1], down)
+        } else if let crate::target::Input::Key(0xa5, down) = event
+            && self.rightalt_to_win
+        {
+            crate::target::Input::Key(0x5b, down)
         } else {
             event
         }
@@ -203,6 +258,18 @@ mod tests {
         m.keybindings.extend([65, 67]);
         assert!(!m.valid());
         m.keybindings.clear();
+        m.rightalt_to_win = true;
+        for down in [true, false] {
+            assert!(
+                m.map_input(crate::target::Input::Key(0xa5, down))
+                    == crate::target::Input::Key(0x5b, down)
+            );
+        }
+        m.keybindings = vec![0xa5, 0x41];
+        assert!(
+            m.map_input(crate::target::Input::Key(0xa5, true))
+                == crate::target::Input::Key(0x41, true)
+        );
         m.packetsize = 1;
         assert!(!m.valid());
         assert_eq!(amd_option("amd_vbaq", "enabled"), Some(("vbaq", "1")));

@@ -65,6 +65,15 @@ pub fn settings(query: &str, windows: bool) -> String {
                     | "ping_timeout"
                     | "packetsize"
                     | "keybindings"
+                    | "key_repeat_delay"
+                    | "key_repeat_frequency"
+                    | "external_ip"
+                    | "min_log_level"
+                    | "file_apps"
+                    | "log_path"
+                    | "stream_audio"
+                    | "global_prep_cmd"
+                    | "key_rightalt_to_key_win"
             ) || (windows && group.id == "amd")
             {
                 continue;

@@ -16,6 +16,11 @@ pub struct App {
     pub cover: String,
     #[serde(default)]
     pub steps: Vec<crate::preparation::Step>,
+    #[serde(default)]
+    pub exclude_global: bool,
+    /// Non-elevated companions which may outlive the streaming session.
+    #[serde(default)]
+    pub detached: Vec<Vec<String>>,
 }
 impl App {
     /// Read only a bounded local raster image. Verify the PNG signature, header and final chunk.
@@ -43,6 +48,9 @@ impl App {
 /// A monotonically versioned app list. Deleted IDs are never reassigned.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Catalog {
+    /// Active profile file, kept outside the serialized catalog.
+    #[serde(skip)]
+    filename: String,
     pub revision: u64,
     next: u32,
     pub entries: BTreeMap<u32, App>,
@@ -52,10 +60,20 @@ pub struct Catalog {
 }
 impl Catalog {
     /// Read an existing catalog or expose the configured legacy command as Desktop.
+    #[cfg(test)]
     pub fn open(dir: &Path, command: &[String]) -> io::Result<Self> {
-        match fs::read(dir.join("web-apps.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Self::open_file(dir, command, "web-apps.json")
+    }
+    /// Load the selected catalog and pin subsequent edits to that generation's file.
+    pub fn open_file(dir: &Path, command: &[String], filename: &str) -> io::Result<Self> {
+        match fs::read(dir.join(filename)) {
+            Ok(bytes) => {
+                let mut catalog: Self = serde_json::from_slice(&bytes)?;
+                catalog.filename = filename.into();
+                Ok(catalog)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self {
+                filename: filename.into(),
                 revision: 0,
                 next: 2,
                 previous: None,
@@ -68,6 +86,8 @@ impl Catalog {
                         output: String::new(),
                         cover: String::new(),
                         steps: vec![],
+                        exclude_global: false,
+                        detached: vec![],
                     },
                 )]),
             }),
@@ -92,7 +112,12 @@ impl Catalog {
             if !app.cover.is_empty() {
                 app.cover_png()?;
             }
-            if app.steps.len() > 4
+            if app.detached.len() > 4
+                || !app
+                    .detached
+                    .iter()
+                    .all(|args| crate::preparation::valid_command(args))
+                || app.steps.len() > 4
                 || !app.steps.iter().all(|s| s.valid())
                 || (!app.output.is_empty()
                     && app.output != "null"
@@ -153,7 +178,7 @@ impl Catalog {
             .checked_add(1)
             .ok_or(io::Error::other("Application revisions exhausted."))?;
         super::profile::replace(
-            &dir.join("web-apps.json"),
+            &dir.join(&self.filename),
             &serde_json::to_string_pretty(&staged)?,
         )?;
         *self = staged;
@@ -183,6 +208,8 @@ mod tests {
             output: String::new(),
             cover: String::new(),
             steps: vec![],
+            exclude_global: false,
+            detached: vec![],
         };
         assert!(catalog.edit(&dir, 0, Some(100), Some(app.clone())).is_err());
         assert!(catalog.edit(&dir, 0, None, Some(App::default())).is_err());

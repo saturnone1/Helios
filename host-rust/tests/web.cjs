@@ -176,6 +176,30 @@ async function ports() {
     );
     assert.equal(await post(page, "/reset-portal-token", {}), 404);
     await page.goto(address + "/config");
+    const trace = path.join(root, "steps.txt");
+    const step = (label) =>
+      JSON.stringify([
+        process.execPath,
+        "-e",
+        "require('node:fs').appendFileSync(process.argv[1],process.argv[2])",
+        trace,
+        label,
+      ]);
+    const beforeDiscovery = () =>
+      fetch("http://127.0.0.1:" + base + "/serverinfo").then((r) => r.text());
+    await page
+      .getByLabel("Application catalog filename in this profile")
+      .fill("fixture.apps.json");
+    await page
+      .getByLabel("Event log filename in this profile")
+      .fill("operator.log");
+    await page.getByLabel("Advertised external IP").fill("192.0.2.7");
+    await page.getByLabel("Map right Alt to Windows").check();
+    await page
+      .getByText("Global preparation commands", { exact: true })
+      .click();
+    await page.getByLabel("Global before launch").fill(step("G"));
+    await page.getByLabel("Global cleanup").fill(step("g"));
     await page.locator("[name=max_bitrate]").fill("4000");
     await page.locator("[name=packetsize]").fill("1200");
     await page.locator("[name=ping_timeout]").fill("11000");
@@ -194,9 +218,17 @@ async function ports() {
     await login();
     await page.goto(address + "/config");
     assert.equal(await page.locator("[name=max_bitrate]").inputValue(), "4000");
+    assert(
+      (await beforeDiscovery()).includes("<ExternalIP>192.0.2.7</ExternalIP>")
+    );
+    assert(
+      (await fs.readFile(path.join(root, "operator.log"), "utf8")).includes(
+        "Host listeners ready"
+      )
+    );
     await page.goto(address + "/apps");
     await page.getByText("Add application", { exact: true }).click();
-    const create = page.locator("details[open]");
+    let create = page.locator("details[open]");
     await create.getByLabel("Name", { exact: true }).fill("Browser fixture");
     await create
       .getByLabel("Executable")
@@ -210,22 +242,33 @@ async function ports() {
             )
           : "--version"
       );
+    await fs.copyFile(
+      path.resolve(__dirname, "../../sunshine.png"),
+      path.join(root, "fixture.png")
+    );
     await create
-      .getByLabel("Local PNG cover")
-      .fill(path.resolve(__dirname, "../../sunshine.png"));
+      .getByRole("button", { name: "Browse Local PNG cover" })
+      .click();
+    await page.getByRole("button", { name: "Select fixture.png" }).click();
+    create = page.locator("main form");
+    assert.equal(
+      await create.getByLabel("Name", { exact: true }).inputValue(),
+      "Browser fixture"
+    );
+    await create
+      .getByLabel("Companion commands")
+      .fill(
+        JSON.stringify([
+          process.execPath,
+          "-e",
+          "require('node:fs').writeFileSync(process.argv[1],'started')",
+          path.join(root, "companion.txt"),
+        ])
+      );
     await create
       .getByLabel("Application output file")
       .fill(path.join(root, "captured-output.txt"));
     await create.getByText("Preparation commands", { exact: true }).click();
-    const trace = path.join(root, "steps.txt");
-    const step = (label) =>
-      JSON.stringify([
-        process.execPath,
-        "-e",
-        "require('node:fs').appendFileSync(process.argv[1],process.argv[2])",
-        trace,
-        label,
-      ]);
     await page
       .locator("details[open] textarea[name=prepare]:visible")
       .fill([step("A"), step("B")].join("\n"));
@@ -302,13 +345,22 @@ async function ports() {
           )
         );
         assert.equal(await captured, 0);
+        assert.equal(
+          await fs.readFile(path.join(root, "companion.txt"), "utf8"),
+          "started"
+        );
+        assert(
+          (
+            await fs.readFile(path.join(root, "fixture.apps.json"), "utf8")
+          ).includes("Browser fixture")
+        );
         for (
           let i = 0;
-          i < 60 && (await fs.readFile(trace, "utf8")) !== "ABba";
+          i < 60 && (await fs.readFile(trace, "utf8")) !== "GABbag";
           i++
         )
           await page.waitForTimeout(100);
-        assert.equal(await fs.readFile(trace, "utf8"), "ABba");
+        assert.equal(await fs.readFile(trace, "utf8"), "GABbag");
         assert(
           /^\d+/m.test(
             await fs.readFile(path.join(root, "captured-output.txt"), "utf8")
@@ -330,6 +382,35 @@ async function ports() {
           }),
           409
         );
+        await page.goto(address + "/config");
+        await page.getByLabel("Stream audio", { exact: true }).uncheck();
+        await page.getByLabel("Key repeat delay").fill("720");
+        await page.getByLabel("Key repeat frequency").fill("16.5");
+        await page
+          .getByRole("button", { name: "Save stream settings" })
+          .click();
+        await page.getByRole("button", { name: "Restart host" }).click();
+        await page.waitForTimeout(650);
+        await login();
+        await page.goto(address + "/config");
+        assert.equal(
+          await page.getByLabel("Key repeat delay").inputValue(),
+          "720"
+        );
+        assert.equal(
+          await page.getByLabel("Key repeat frequency").inputValue(),
+          "16.5"
+        );
+        const silent = path.join(root, "silent");
+        const videoOnly = client(["--capture-app", target, peer, "2", silent]);
+        videoOnly.stdout.resume();
+        // The reference client's file mode requires both tracks for a zero exit.
+        assert.notEqual(
+          await new Promise((ok) => videoOnly.once("exit", ok)),
+          0
+        );
+        assert((await fs.stat(path.join(silent, "video.h264"))).size > 0);
+        assert.equal((await fs.stat(path.join(silent, "audio.s16le"))).size, 0);
       }
       async function canList() {
         const proc = client(["--applist", target, peer]);
@@ -405,6 +486,44 @@ async function ports() {
       (await page.locator("main").innerText()).includes(
         "seconds ago · Hostname saved"
       )
+    );
+    await page.goto(address + "/config");
+    await page
+      .getByLabel("Application catalog filename in this profile")
+      .fill("alternate.apps.json");
+    await page.getByLabel("Advertised external IP").fill("");
+    await page.getByLabel("Minimum event level").fill("6");
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    const logAtRestart = await fs.readFile(
+      path.join(root, "operator.log"),
+      "utf8"
+    );
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page.waitForTimeout(600);
+    await login();
+    assert(!(await beforeDiscovery()).includes("<ExternalIP>"));
+    assert.equal(
+      (await fs.readFile(path.join(root, "operator.log"), "utf8")).split(
+        "Host listeners ready"
+      ).length,
+      logAtRestart.split("Host listeners ready").length
+    );
+    await page.goto(address + "/apps");
+    assert.equal(
+      await page.getByRole("heading", { name: "Renamed fixture" }).count(),
+      0
+    );
+    await page.goto(address + "/config");
+    await page
+      .getByRole("button", { name: "Restore previous stream settings" })
+      .click();
+    await page.getByRole("button", { name: "Restart host" }).click();
+    await page.waitForTimeout(600);
+    await login();
+    await page.goto(address + "/apps");
+    await page.getByRole("heading", { name: "Renamed fixture" }).waitFor();
+    assert(
+      (await beforeDiscovery()).includes("<ExternalIP>192.0.2.7</ExternalIP>")
     );
     await page.goto(address + "/logout");
     await page.getByRole("button", { name: "Sign out" }).click();

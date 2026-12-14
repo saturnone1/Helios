@@ -368,6 +368,19 @@ impl Admin {
     }
     fn view(&mut self, path: &str, post: bool, f: &Fields, status: &mut u16) -> io::Result<String> {
         let val = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+        if post && let Some(key) = path.strip_prefix("/browse/") {
+            let body = match crate::app_editor::browse(key, f, &self.dir) {
+                Ok(body) => body,
+                Err(_) => {
+                    *status = 400;
+                    format!(
+                        "<p role=status>Folder or selection unavailable. Choose a local folder or enter a path directly.</p>{}",
+                        crate::app_editor::editor(f)
+                    )
+                }
+            };
+            return Ok(page("Application editor", "/apps", &body, true));
+        }
         let mut note = String::new();
         if post {
             note = match path {
@@ -379,10 +392,11 @@ impl Admin {
                         None
                     };
                     let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
+                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f)),true));}};
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
-                        name: val("name").into(),
+                        detached,name: val("name").into(),
                         directory: val("directory").into(),
-                        cover:val("cover").into(),output: val("output").into(),steps,
+                        exclude_global:f.contains_key("exclude_global"),cover:val("cover").into(),output: val("output").into(),steps,
                         command: std::iter::once(val("program").to_owned())
                             .chain(val("args").lines().map(str::to_owned))
                             .collect(),
@@ -418,7 +432,15 @@ impl Admin {
                 }
                 "/config" => match val("action") {
                     "media" | "undo-media" => {
+                        let (global_prep,external_ip)=if val("action")=="media"{
+                            let addr=val("external_ip").trim();
+                            match (crate::preparation::parse(val("global_prepare"),val("global_undo")),if addr.is_empty(){Ok(None)}else{addr.parse::<std::net::IpAddr>().map(Some)}) {
+                                (Ok(steps),Ok(ip))=>(steps,ip),
+                                _=>{*status=400;return Ok(page("Settings",path,"<p>Check the advertised IP address and global command arrays.</p><a href=/config>Return to settings</a>",true));}
+                            }
+                        }else{(vec![],None)};
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
+                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -661,43 +683,8 @@ impl Admin {
                 {
                     body += "<p>No matching applications.</p>";
                 }
-                let editor = |id: Option<u32>, app: &crate::catalog::App| {
-                    let id_field = id
-                        .map(|k| format!("<input type=hidden name=id value='{k}'>"))
-                        .unwrap_or_default();
-                    let lines = |undo: bool| {
-                        app.steps
-                            .iter()
-                            .map(|s| {
-                                let args = if undo { &s.undo } else { &s.prepare };
-                                if args.is_empty() {
-                                    String::new()
-                                } else {
-                                    serde_json::to_string(args).expect("string arguments")
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    };
-                    let fields = format!(
-                        "<input type=hidden name=revision value='{}'>{id_field}<label>Name<input required maxlength=128 name=name value='{}'></label><label>Executable<input required name=program value='{}'></label><label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Working folder<input name=directory value='{}'></label><label>Application output file<input name=output value='{}'></label><label>Local PNG cover<input name=cover value='{}'></label><details><summary>Preparation commands</summary><p>One JSON argument array per line, beginning with an absolute executable. Up to four steps share five seconds. Cleanup runs in reverse order when the application ends.</p><label>Before launch<textarea name=prepare>{}</textarea></label><label>Cleanup commands<textarea name=undo>{}</textarea></label></details>",
-                        catalog.revision,
-                        esc(&app.name),
-                        esc(app.command.first().map(String::as_str).unwrap_or("")),
-                        esc(&app
-                            .command
-                            .iter()
-                            .skip(1)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("\n")),
-                        esc(&app.directory),
-                        esc(&app.output),
-                        esc(&app.cover),
-                        esc(&lines(false)),
-                        esc(&lines(true))
-                    );
-                    form("/apps", &fields, "Save application")
+                let editor = |id, app| {
+                    crate::app_editor::editor(&crate::app_editor::draft(id, catalog.revision, app))
                 };
                 for (id, app) in &catalog.entries {
                     if !app.name.to_lowercase().contains(&query) {
@@ -736,7 +723,7 @@ impl Admin {
                         "Restore previous application list",
                     );
                 }
-                body += "<details><summary>Unavailable application options</summary><p>Online cover search, file browsing, elevation, detached commands and process-tree exit policies require additional Rust launcher support.</p></details>";
+                body += "<details><summary>Unavailable application options</summary><p>Online cover search, elevation and process-tree exit policies require additional Rust launcher support.</p></details>";
                 "Applications"
             }
             "/config" => {
@@ -750,6 +737,21 @@ impl Admin {
                     let mut found = 0;
                     for (key, label, section) in [
                         ("sunshine_name", "Discovery hostname", "hostname"),
+                        ("external_ip", "Advertised external IP", "external_ip"),
+                        ("file_apps", "Application catalog filename", "file_apps"),
+                        ("log_path", "Event log filename", "log_path"),
+                        ("min_log_level", "Minimum event level", "min_log_level"),
+                        (
+                            "global_prep_cmd",
+                            "Global preparation commands",
+                            "global_prepare",
+                        ),
+                        ("stream_audio", "Stream audio", "stream_audio"),
+                        (
+                            "key_rightalt_to_key_win",
+                            "Map right Alt to Windows",
+                            "rightalt",
+                        ),
                         ("keyboard", "Keyboard", "input"),
                         ("mouse", "Mouse", "input"),
                         ("sw_preset", "Software preset", "sw_preset"),
@@ -758,6 +760,8 @@ impl Admin {
                         ("max_bitrate", "Maximum bitrate", "max_bitrate"),
                         ("min_threads", "Software encoding threads", "min_threads"),
                         ("keybindings", "Virtual key pairs", "keybindings"),
+                        ("key_repeat_frequency", "Key repeat frequency", "input"),
+                        ("key_repeat_delay", "Key repeat delay", "input"),
                         ("packetsize", "Maximum packet size", "packetsize"),
                         ("ping_timeout", "Media ping timeout", "ping_timeout"),
                     ] {
@@ -805,6 +809,31 @@ impl Admin {
                         })
                         .collect::<String>()
                 };
+                let general = format!(
+                    "<h2>General</h2><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 name=key_repeat_frequency value={}></label>",
+                    esc(&saved.current.file_apps),
+                    saved.current.min_log_level,
+                    esc(&saved.current.log_path),
+                    saved
+                        .current
+                        .external_ip
+                        .map(|ip| ip.to_string())
+                        .unwrap_or_default(),
+                    esc(&crate::preparation::rows(&saved.current.global_prep, false)),
+                    esc(&crate::preparation::rows(&saved.current.global_prep, true)),
+                    if saved.current.stream_audio {
+                        "checked"
+                    } else {
+                        ""
+                    },
+                    if saved.current.rightalt_to_win {
+                        "checked"
+                    } else {
+                        ""
+                    },
+                    saved.current.key_repeat_delay,
+                    saved.current.key_repeat_frequency
+                );
                 let mut amd = String::new();
                 if cfg!(windows) {
                     amd.push_str(if search.starts_with("amd") {
@@ -837,7 +866,7 @@ impl Admin {
                     amd.push_str("</details>");
                 }
                 body += &format!(
-                    "<section><form method=post><input type=hidden name=revision value='{}'><h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
+                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
                     saved.revision,
                     if saved.current.keyboard {
                         "checked"
@@ -933,6 +962,9 @@ impl Admin {
                 }
                 body += "</section>";
                 body += "<p><a href=/stop>Stop host…</a></p>";
+                if crate::events::file_failed() {
+                    body += "<p role=status>Event log file is unavailable. Recent events are retained in memory.</p>";
+                }
                 body += &crate::capabilities::repairs(std::env::consts::OS);
                 body += "<p><a href=/close-apps>Close running applications…</a></p>";
                 "Diagnostics"

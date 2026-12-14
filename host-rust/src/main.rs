@@ -1,5 +1,6 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
 mod admin;
+mod app_editor;
 mod capabilities;
 mod catalog;
 mod events;
@@ -313,7 +314,8 @@ fn serve(
                         println!("launch failed device={} error={error}", hex::encode(owner))
                     })
                     .is_ok();
-            events::record(
+            events::record_at(
+                if started { 2 } else { 4 },
                 if started {
                     "Application started"
                 } else {
@@ -359,12 +361,20 @@ fn serve(
         }
         "/applist" if protected => xml(&mut s, 200, &state.lock().unwrap().launches.catalog.xml()),
         "/serverinfo" => {
+            let external = state
+                .lock()
+                .unwrap()
+                .launches
+                .media
+                .external_ip
+                .map(|ip| format!("<ExternalIP>{ip}</ExternalIP>"))
+                .unwrap_or_default();
             println!("serverinfo");
             xml(
                 &mut s,
                 200,
                 &format!(
-                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort><LocalIP>{local}</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>0</MaxLumaPixelsHEVC><ServerCodecModeSupport>1</ServerCodecModeSupport>",
+                    "<hostname>{hostname}</hostname><uniqueid>{id}</uniqueid><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><HttpsPort>{}</HttpsPort><ExternalPort>{base}</ExternalPort>{external}<LocalIP>{local}</LocalIP><mac>00:00:00:00:00:00</mac><PairStatus>{}</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state><MaxLumaPixelsHEVC>0</MaxLumaPixelsHEVC><ServerCodecModeSupport>1</ServerCodecModeSupport>",
                     base - 5,
                     u8::from(protected)
                 ),
@@ -498,9 +508,22 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
         ..State::default()
     }));
     state.lock().unwrap().launches.console = !web;
-    state.lock().unwrap().launches.catalog =
-        catalog::Catalog::open(Path::new(&args[1]), &args[3..])?;
-    state.lock().unwrap().launches.media = preferences::Saved::load(Path::new(&args[1]))?.current;
+    {
+        let media = preferences::Saved::load(Path::new(&args[1]))?.current;
+        let catalog =
+            catalog::Catalog::open_file(Path::new(&args[1]), &args[3..], &media.file_apps)?;
+        let mut st = state.lock().unwrap();
+        st.launches.catalog = catalog;
+        st.launches.media = media;
+    }
+    if web {
+        let st = state.lock().unwrap();
+        events::configure(
+            Path::new(&args[1]),
+            st.launches.media.min_log_level,
+            &st.launches.media.log_path,
+        );
+    }
     let admin = if web {
         if management.is_none() {
             *management = Some(Arc::new(

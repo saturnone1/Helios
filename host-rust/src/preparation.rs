@@ -9,21 +9,22 @@ use std::{
 };
 
 /// A completed preparation step is undone when its owned application ends.
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Default, Deserialize, Serialize)]
 pub struct Step {
     pub prepare: Vec<String>,
     pub undo: Vec<String>,
 }
 
+/// Validate a direct command used by preparation, cleanup and companion processes.
+pub fn valid_command(args: &[String]) -> bool {
+    args.first()
+        .is_some_and(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
+        && args.len() <= 64
+}
 impl Step {
-    /// Accept only absolute executables; argument boundaries are explicit.
+    /// Permit an empty undo command when preparation needs no cleanup.
     pub fn valid(&self) -> bool {
-        let valid = |args: &[String]| {
-            args.first()
-                .is_some_and(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
-                && args.len() <= 64
-        };
-        valid(&self.prepare) && (self.undo.is_empty() || valid(&self.undo))
+        valid_command(&self.prepare) && (self.undo.is_empty() || valid_command(&self.undo))
     }
 }
 /// Parse rows of JSON argument arrays. Blank undo rows mean that the step requires no cleanup.
@@ -55,6 +56,21 @@ pub fn parse(before: &str, after: &str) -> io::Result<Vec<Step>> {
         steps.push(step);
     }
     Ok(steps)
+}
+/// Render argument vectors in the same row format accepted by the editor.
+pub fn rows(steps: &[Step], undo: bool) -> String {
+    steps
+        .iter()
+        .map(|s| {
+            let args = if undo { &s.undo } else { &s.prepare };
+            if args.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(args).expect("string arguments")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 /// Run a command without shell interpretation and enforce a shared deadline for its phase.
 fn run(args: &[String], cwd: &str, end: Instant) -> io::Result<()> {
@@ -114,7 +130,7 @@ impl Drop for Prepared {
         let end = Instant::now() + Duration::from_secs(5);
         for undo in self.undo.iter().rev() {
             if run(undo, &self.cwd, end).is_err() {
-                super::events::record("Application cleanup failed", None);
+                super::events::record_at(4, "Application cleanup failed", None);
             }
         }
     }

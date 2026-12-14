@@ -30,6 +30,17 @@ impl Drop for Session {
         let _ = self.child.wait();
     }
 }
+/// Companion processes are detached from their streaming session and owned until host shutdown.
+#[derive(Default)]
+struct Companions(Vec<Child>);
+impl Drop for Companions {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 /// Only the local operator selects an executable and its arguments.
 #[derive(Default)]
 pub struct Launches {
@@ -38,11 +49,15 @@ pub struct Launches {
     pub media: crate::preferences::Media,
     pub catalog: crate::catalog::Catalog,
     sessions: Vec<Session>,
+    companions: Companions,
     used: HashSet<[u8; 32]>,
 }
 impl Launches {
     /// Release expired reservations and exited children.
     pub fn reap(&mut self) {
+        self.companions
+            .0
+            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         self.sessions.retain_mut(|s| {
             (s.streams.playing() || s.expires > Instant::now())
                 && !s.streams.finished()
@@ -107,13 +122,38 @@ impl Launches {
                 .open(&app.output)?;
             (Stdio::from(file.try_clone()?), Stdio::from(file))
         };
-        let prepared = crate::preparation::Prepared::start(&app.steps, &app.directory)?;
+        let mut steps = if app.exclude_global {
+            vec![]
+        } else {
+            self.media.global_prep.clone()
+        };
+        steps.extend_from_slice(&app.steps);
+        if self.companions.0.len() + app.detached.len() > 16 {
+            return Err(io::Error::other("Too many active companion processes."));
+        }
+        let prepared = crate::preparation::Prepared::start(&steps, &app.directory)?;
+        let mut pending = Companions::default();
+        for args in &app.detached {
+            let (exe, argv) = args
+                .split_first()
+                .ok_or(io::Error::other("Invalid companion command."))?;
+            let mut cmd = Command::new(exe);
+            cmd.args(argv)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if !app.directory.is_empty() {
+                cmd.current_dir(&app.directory);
+            }
+            pending.0.push(cmd.spawn()?);
+        }
         let child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
             .spawn()?;
+        self.companions.0.append(&mut pending.0);
         self.used.insert(fingerprint);
         if self.console {
             println!("transfer-session {}", hex::encode(fingerprint));

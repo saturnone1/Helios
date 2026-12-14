@@ -236,29 +236,31 @@ fn producers(
                 "test pattern does not cover the visible display",
             ));
         }
-        let helper = env::current_exe()?.with_file_name("process-audio.exe");
-        children.0.push(
-            Command::new(helper)
-                .args([&target.pid.to_string(), "stream"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .stdout(Stdio::piped())
-                .spawn()?,
-        );
-        audio
-            .stdin(Stdio::from(children.0[0].stdout.take().unwrap()))
-            .args([
-                "-f",
-                "f32le",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-probesize",
-                "32",
-                "-i",
-                "pipe:0",
-            ]);
+        if media.stream_audio {
+            let helper = env::current_exe()?.with_file_name("process-audio.exe");
+            children.0.push(
+                Command::new(helper)
+                    .args([&target.pid.to_string(), "stream"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .spawn()?,
+            );
+            audio
+                .stdin(Stdio::from(children.0[0].stdout.take().unwrap()))
+                .args([
+                    "-f",
+                    "f32le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-probesize",
+                    "32",
+                    "-i",
+                    "pipe:0",
+                ]);
+        }
         let monitor = env::var("SUNSHINE_MONITOR_INDEX")
             .ok()
             .map(|s| s.parse::<u32>().map_err(|_| invalid()))
@@ -324,23 +326,26 @@ fn producers(
     }
     #[cfg(not(windows))]
     {
-        let server = env::var("PULSE_SERVER").map_err(io::Error::other)?;
-        let display = env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?;
-        let sink = env::var("SUNSHINE_CAPTURE_SINK").map_err(io::Error::other)?;
-        if !server.starts_with("unix:/")
-            || sink.is_empty()
-            || !sink.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(invalid());
+        if media.stream_audio {
+            let server = env::var("PULSE_SERVER").map_err(io::Error::other)?;
+
+            let sink = env::var("SUNSHINE_CAPTURE_SINK").map_err(io::Error::other)?;
+            if !server.starts_with("unix:/")
+                || sink.is_empty()
+                || !sink.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err(invalid());
+            }
+            audio.args([
+                "-f",
+                "pulse",
+                "-probesize",
+                "32",
+                "-i",
+                &format!("{sink}.monitor"),
+            ]);
         }
-        audio.args([
-            "-f",
-            "pulse",
-            "-probesize",
-            "32",
-            "-i",
-            &format!("{sink}.monitor"),
-        ]);
+        let display = env::var("SUNSHINE_CAPTURE_DISPLAY").map_err(io::Error::other)?;
         video.args([
             "-f",
             "x11grab",
@@ -442,6 +447,9 @@ fn producers(
         &format.fps.to_string(),
     ]);
     for (i, cmd) in [&mut audio, &mut video].into_iter().enumerate() {
+        if i == 0 && !media.stream_audio {
+            continue;
+        }
         // RTCP uses a separate discarded local port provided by the OS.
         let to = format!(
             "rtp://127.0.0.1:{}?pkt_size=1200",
@@ -505,6 +513,50 @@ impl Drop for Runtime {
             let _ = held.release(|e| self.target.deliver(e));
         }
     }
+}
+/// Repeat the last pressed key for this authenticated stream until release or loss of focus.
+#[derive(Default)]
+struct Repeat(Option<(u8, Instant)>);
+impl Repeat {
+    fn observe(&mut self, event: Input, now: Instant, delay: u32) {
+        match event {
+            Input::Key(code, true) if delay > 0 && self.0.is_none_or(|(key, _)| key != code) => {
+                self.0 = Some((code, now + Duration::from_millis(delay.into())))
+            }
+            Input::Key(code, false) if self.0.is_some_and(|(key, _)| key == code) => self.0 = None,
+            _ => {}
+        }
+    }
+    fn due(&mut self, now: Instant, hz: f64) -> Option<Input> {
+        let (code, next) = self.0.as_mut()?;
+        if now < *next {
+            return None;
+        }
+        *next = now + Duration::from_secs_f64(1.0 / hz);
+        Some(Input::Key(*code, true))
+    }
+}
+#[cfg(test)]
+#[test]
+fn repeats_stop_on_release_and_switch_to_new_key() {
+    let start = Instant::now();
+    let mut repeat = Repeat::default();
+    repeat.observe(Input::Key(10, true), start, 0);
+    assert!(repeat.due(start, 10.0).is_none());
+    repeat.observe(Input::Key(10, true), start, 40);
+    let first = start + Duration::from_millis(40);
+    assert!(repeat.due(start, 10.0).is_none());
+    assert!(repeat.due(first, 10.0) == Some(Input::Key(10, true)));
+    assert!(
+        repeat
+            .due(first + Duration::from_millis(99), 10.0)
+            .is_none()
+    );
+    repeat.observe(Input::Key(11, true), first, 10);
+    repeat.observe(Input::Key(10, false), first, 10);
+    assert!(repeat.due(first + Duration::from_millis(10), 10.0) == Some(Input::Key(11, true)));
+    repeat.observe(Input::Key(11, false), first, 10);
+    assert!(repeat.due(first + Duration::from_secs(1), 10.0).is_none());
 }
 struct Runtime {
     media: crate::preferences::Media,
@@ -578,6 +630,7 @@ impl Runtime {
         })
     }
     fn run(&mut self, stop: &AtomicBool) -> io::Result<()> {
+        let mut repeat = Repeat::default();
         let mut counters = Counters::default();
         let mut frame = H264::default();
         let mut buf = [0u8; 2048];
@@ -589,6 +642,7 @@ impl Runtime {
             if let Some(held) = &mut self.monitor_input
                 && !self.target.focused()
             {
+                repeat.0 = None;
                 held.release(|e| self.target.deliver(e))?;
             }
             for child in &mut self.children.0 {
@@ -617,19 +671,34 @@ impl Runtime {
                             #[cfg(windows)]
                             if let Some(held) = &mut self.monitor_input {
                                 if self.target.focused() {
+                                    repeat.observe(
+                                        event,
+                                        Instant::now(),
+                                        self.media.key_repeat_delay,
+                                    );
                                     held.send(event, |e| self.target.deliver(e))?;
                                 }
                             } else {
+                                repeat.observe(event, Instant::now(), self.media.key_repeat_delay);
                                 self.target.deliver(event)?;
                             }
                             #[cfg(not(windows))]
-                            self.target.deliver(event)?;
+                            {
+                                repeat.observe(event, Instant::now(), self.media.key_repeat_delay);
+                                self.target.deliver(event)?;
+                            }
                         }
                     }
                     _ => {}
                 }
             }
+            if let Some(event) = repeat.due(Instant::now(), self.media.key_repeat_frequency) {
+                self.target.deliver(event)?;
+            }
             for i in 0..2 {
+                if i == 0 && !self.media.stream_audio {
+                    continue;
+                }
                 if let Ok((20, addr)) = self.outputs[i].recv_from(&mut buf)
                     && addr.ip() == self.peer_ip
                     && buf[..16] == self.token
