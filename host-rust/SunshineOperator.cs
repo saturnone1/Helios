@@ -152,12 +152,44 @@ public sealed class SunshineOperator {
     /// <summary>Start monitoring and show the operator window.</summary>
     public Window Open() { Start(); window.Show(); return window; }
 
-    /// <summary>Run the WPF dispatcher for this operator.</summary>
+    /// <summary>Launch the Rust management host and open its verified ready generation in the browser.</summary>
     [STAThread] public static int Main(string[] args) {
         try {
-            var app = new Application();
-            new SunshineOperator(args).Open();
-            return app.Run();
-        } catch(Exception e) { MessageBox.Show(e.Message,"Sunshine operator"); return 1; }
+            if (args.Length < 2) throw new ArgumentException("Usage: Sunshine-Operator.exe PROFILE BASE_PORT [PROGRAM ARG ...]");
+            var root = Path.GetDirectoryName(typeof(SunshineOperator).Assembly.Location);
+            var profile = Path.GetFullPath(args[0]);
+            args[0] = profile;
+            var launch = new ProcessStartInfo(Path.Combine(root, "sunshine-host.exe"), "--web " + string.Join(" ", args.Select(Quote))) {
+                UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true
+            };
+            launch.EnvironmentVariables.Remove("SUNSHINE_SSH_FIXTURE");
+            launch.EnvironmentVariables["SUNSHINE_FFMPEG"] = Path.Combine(root, "ffmpeg.exe");
+            using (var host = Process.Start(launch)) {
+                host.BeginErrorReadLine();
+                string line, address = null;
+                bool opened = false;
+                while ((line = host.StandardOutput.ReadLine()) != null) {
+                    if (line.StartsWith("management ")) address = line.Substring(11);
+                    if (!opened && line.StartsWith("ready ") && address != null) {
+                        var setup = Path.Combine(profile, "open-sunshine.html");
+                        try {
+                            var target = File.Exists(setup) ? setup : address;
+                            if (Environment.GetEnvironmentVariable("SUNSHINE_BROWSER_URL_ONLY") == "1") {
+                                Console.WriteLine(target);
+                                Console.Out.Flush();
+                            } else {
+                                Process.Start(new ProcessStartInfo(target) { UseShellExecute=true });
+                            }
+                        } catch {
+                            MessageBox.Show(File.Exists(setup) ? setup : address, "Open Sunshine in your browser");
+                        }
+                        opened = true;
+                    }
+                }
+                host.WaitForExit();
+                if (host.ExitCode != 0) throw new IOException("Host could not start or stopped unexpectedly. Check the private profile and available ports.");
+                return host.ExitCode;
+            }
+        } catch(Exception e) { MessageBox.Show(e.Message,"Sunshine"); return 1; }
     }
 }

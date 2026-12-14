@@ -1,4 +1,5 @@
 //! Loopback-only Sunshine discovery and pairing admission sandbox.
+mod admin;
 mod granted;
 mod launch;
 #[cfg(windows)]
@@ -387,13 +388,21 @@ fn main() -> io::Result<()> {
     #[cfg(windows)]
     lifetime::own_process_tree()?;
     let mut next = 0;
-    while run(&mut next)? {}
+    let mut management = None;
+    while run(&mut next, &mut management)? {}
     Ok(())
 }
 
 /// Serve one host generation and drain every listener before reloading a saved profile.
-fn run(next: &mut u64) -> io::Result<bool> {
-    let args: Vec<_> = env::args().collect();
+fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::Result<bool> {
+    let mut args: Vec<_> = env::args().collect();
+    let web = args.get(1).is_some_and(|arg| arg == "--web");
+    if web {
+        args.remove(1);
+    }
+    if web && env::var_os("SUNSHINE_SSH_FIXTURE").is_some() {
+        return Err(io::Error::other("web management requires loopback"));
+    }
     if args.len() < 3 {
         return Err(io::Error::other(
             "usage: sunshine-host SANDBOX BASE_PORT [PROGRAM ARG ...]",
@@ -435,130 +444,150 @@ fn run(next: &mut u64) -> io::Result<bool> {
         ..State::default()
     }));
     state.lock().unwrap().launches.command = args[3..].to_vec();
+    let admin = if web {
+        if management.is_none() {
+            *management = Some(Arc::new(
+                tiny_http::Server::http(("127.0.0.1", port + 1)).map_err(io::Error::other)?,
+            ));
+        }
+        Some(admin::start(
+            management.as_ref().unwrap().clone(),
+            port,
+            &id,
+            hostname.clone(),
+            Path::new(&args[1]),
+            state.clone(),
+            pairing.clone(),
+        )?)
+    } else {
+        None
+    };
     let control = state.clone();
-    thread::spawn(move || {
-        for line in io::stdin().lines().map_while(Result::ok) {
-            if line == "restart" {
-                control.lock().unwrap().restart = true;
-                println!("restart requested; closing sessions");
-                break;
-            }
-            if line == "help" {
-                println!(
-                    "diagnostics | pending | pin REQUEST FOUR_DIGITS | cancel REQUEST | sessions | grant-source SESSION FILE | grant-move-source SESSION FILE | grant-destination SESSION DIRECTORY | hostname NAME | rollback-hostname | restart | quit"
-                );
-                continue;
-            }
-            if line == "pending" {
-                let st = control.lock().unwrap();
-                println!("requests {}", st.pending.len());
-                for (id, (end, _, device)) in &st.pending {
+    if !web {
+        thread::spawn(move || {
+            for line in io::stdin().lines().map_while(Result::ok) {
+                if line == "restart" {
+                    control.lock().unwrap().restart = true;
+                    println!("restart requested; closing sessions");
+                    break;
+                }
+                if line == "help" {
                     println!(
-                        "request {id} {device} expires_in={}s",
-                        end.saturating_duration_since(Instant::now()).as_secs()
+                        "diagnostics | pending | pin REQUEST FOUR_DIGITS | cancel REQUEST | sessions | grant-source SESSION FILE | grant-move-source SESSION FILE | grant-destination SESSION DIRECTORY | hostname NAME | rollback-hostname | restart | quit"
                     );
+                    continue;
                 }
-                continue;
-            }
-            if line == "diagnostics" {
-                let configured = env::var_os("SUNSHINE_FFMPEG");
-                let encoder =
-                    env::var("SUNSHINE_VIDEO_ENCODER").unwrap_or_else(|_| "automatic".into());
-                println!(
-                    "diagnostics http={bind}:{port} tls={} rtsp={} ffmpeg={configured:?} file_present={} configured_encoder={encoder:?} target={:?}",
-                    port - 5,
-                    port + 21,
-                    configured.as_ref().is_some_and(|p| Path::new(p).is_file()),
-                    args.get(3)
-                );
-                #[cfg(windows)]
-                println!(
-                    "diagnostics audio=process-loopback helper_present={} endpoint_override={}",
-                    env::current_exe()
-                        .is_ok_and(|p| p.with_file_name("process-audio.exe").is_file()),
-                    env::var_os("SUNSHINE_AUDIO_ENDPOINT").is_some()
-                );
-                control.lock().unwrap().launches.describe();
-                continue;
-            }
-            if line == "sessions" {
-                control.lock().unwrap().launches.describe();
-                continue;
-            }
-            if line.starts_with("hostname ") || line == "rollback-hostname" {
-                match profile::save_name(Path::new(&args[1]), line.strip_prefix("hostname ")) {
-                    Ok(()) => println!("settings saved; restart to apply"),
-                    Err(e) => println!("settings failed: {e}"),
+                if line == "pending" {
+                    let st = control.lock().unwrap();
+                    println!("requests {}", st.pending.len());
+                    for (id, (end, _, device)) in &st.pending {
+                        println!(
+                            "request {id} {device} expires_in={}s",
+                            end.saturating_duration_since(Instant::now()).as_secs()
+                        );
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if line == "quit" {
-                break;
-            }
-            if let Some((kind, rest)) = line.split_once(' ')
-                && matches!(
-                    kind,
-                    "grant-source" | "grant-destination" | "grant-move-source"
-                )
-                && let Some((session, path)) = rest.split_once(' ')
-            {
-                let result = control
-                    .lock()
-                    .unwrap()
-                    .launches
-                    .transfers(session, None)
-                    .ok_or(io::Error::other("unknown, inactive or expired session"))
-                    .and_then(|t| t.lock().unwrap().grant(kind, Path::new(path)));
-                match result {
-                    Ok(()) => println!(
-                        "transfer-grant true session={session} {kind} path={path:?} expires=session-end"
-                    ),
-                    Err(e) => println!(
-                        "transfer-grant false session={session} {kind} path={path:?} error={e}"
-                    ),
+                if line == "diagnostics" {
+                    let configured = env::var_os("SUNSHINE_FFMPEG");
+                    let encoder =
+                        env::var("SUNSHINE_VIDEO_ENCODER").unwrap_or_else(|_| "automatic".into());
+                    println!(
+                        "diagnostics http={bind}:{port} tls={} rtsp={} ffmpeg={configured:?} file_present={} configured_encoder={encoder:?} target={:?}",
+                        port - 5,
+                        port + 21,
+                        configured.as_ref().is_some_and(|p| Path::new(p).is_file()),
+                        args.get(3)
+                    );
+                    #[cfg(windows)]
+                    println!(
+                        "diagnostics audio=process-loopback helper_present={} endpoint_override={}",
+                        env::current_exe()
+                            .is_ok_and(|p| p.with_file_name("process-audio.exe").is_file()),
+                        env::var_os("SUNSHINE_AUDIO_ENDPOINT").is_some()
+                    );
+                    control.lock().unwrap().launches.describe();
+                    continue;
                 }
-                continue;
-            }
-            if let Some(args) = line.strip_prefix("pin ") {
-                if let Some((id, pin)) = args.split_once(' ')
-                    && let Ok(id) = id.parse()
-                    && pin.len() == 4
-                    && pin.bytes().all(|b| b.is_ascii_digit())
+                if line == "sessions" {
+                    control.lock().unwrap().launches.describe();
+                    continue;
+                }
+                if line.starts_with("hostname ") || line == "rollback-hostname" {
+                    match profile::save_name(Path::new(&args[1]), line.strip_prefix("hostname ")) {
+                        Ok(()) => println!("settings saved; restart to apply"),
+                        Err(e) => println!("settings failed: {e}"),
+                    }
+                    continue;
+                }
+                if line == "quit" {
+                    break;
+                }
+                if let Some((kind, rest)) = line.split_once(' ')
+                    && matches!(
+                        kind,
+                        "grant-source" | "grant-destination" | "grant-move-source"
+                    )
+                    && let Some((session, path)) = rest.split_once(' ')
                 {
-                    let accepted = control
+                    let result = control
                         .lock()
                         .unwrap()
-                        .decide(id, Decision::Pin(pin.as_bytes().try_into().unwrap()));
-                    let outcome = if accepted {
-                        "PIN submitted; waiting for proof"
-                    } else {
-                        "stale request; select a pending device"
-                    };
-                    println!("decision {accepted} request={id} {outcome}");
-                } else {
-                    println!("invalid PIN command: pin REQUEST FOUR_DIGITS");
+                        .launches
+                        .transfers(session, None)
+                        .ok_or(io::Error::other("unknown, inactive or expired session"))
+                        .and_then(|t| t.lock().unwrap().grant(kind, Path::new(path)));
+                    match result {
+                        Ok(()) => println!(
+                            "transfer-grant true session={session} {kind} path={path:?} expires=session-end"
+                        ),
+                        Err(e) => println!(
+                            "transfer-grant false session={session} {kind} path={path:?} error={e}"
+                        ),
+                    }
+                    continue;
                 }
-                continue;
+                if let Some(args) = line.strip_prefix("pin ") {
+                    if let Some((id, pin)) = args.split_once(' ')
+                        && let Ok(id) = id.parse()
+                        && pin.len() == 4
+                        && pin.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        let accepted = control
+                            .lock()
+                            .unwrap()
+                            .decide(id, Decision::Pin(pin.as_bytes().try_into().unwrap()));
+                        let outcome = if accepted {
+                            "PIN submitted; waiting for proof"
+                        } else {
+                            "stale request; select a pending device"
+                        };
+                        println!("decision {accepted} request={id} {outcome}");
+                    } else {
+                        println!("invalid PIN command: pin REQUEST FOUR_DIGITS");
+                    }
+                    continue;
+                }
+                if let Some((cmd, k)) = line.split_once(' ')
+                    && let Ok(k) = k.parse()
+                {
+                    let d = match cmd {
+                        "cancel" => Decision::Cancel,
+                        "approve" => Decision::Approve,
+                        _ => continue,
+                    };
+                    let accepted = control.lock().unwrap().decide(k, d);
+                    let outcome = match (accepted, cmd) {
+                        (false, _) => "stale request",
+                        (true, "cancel") => "declined",
+                        _ => "PIN required; enrollment declined",
+                    };
+                    println!("decision {accepted} request={k} {outcome}");
+                }
             }
-            if let Some((cmd, k)) = line.split_once(' ')
-                && let Ok(k) = k.parse()
-            {
-                let d = match cmd {
-                    "cancel" => Decision::Cancel,
-                    "approve" => Decision::Approve,
-                    _ => continue,
-                };
-                let accepted = control.lock().unwrap().decide(k, d);
-                let outcome = match (accepted, cmd) {
-                    (false, _) => "stale request",
-                    (true, "cancel") => "declined",
-                    _ => "PIN required; enrollment declined",
-                };
-                println!("decision {accepted} request={k} {outcome}");
-            }
-        }
-        control.lock().unwrap().stop();
-    });
+            control.lock().unwrap().stop();
+        });
+    }
     println!(
         "ready {bind}:{port} rtsp {} host={hostname:?}; enter help for commands",
         port + 21
@@ -618,6 +647,9 @@ fn run(next: &mut u64) -> io::Result<bool> {
             }
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    if let Some(admin) = admin {
+        let _ = admin.join();
     }
     for w in workers {
         let _ = w.join();

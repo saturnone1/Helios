@@ -125,6 +125,13 @@ impl Pairing {
         b.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
         Ok(b.build())
     }
+    /// List fingerprints of certificates that completed enrollment.
+    pub fn devices(&self) -> io::Result<Vec<String>> {
+        self.clients
+            .iter()
+            .map(|cert| Ok(hex::encode(openssl::sha::sha256(&cert.to_der()?))))
+            .collect()
+    }
     /// Confirm that the TLS peer itself is an enrolled leaf.
     pub fn trusted(&self, peer: &X509) -> bool {
         self.clients.iter().any(|cert| cert == peer)

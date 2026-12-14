@@ -97,6 +97,15 @@ impl Launches {
         });
         Ok(())
     }
+    /// Return aliases and device fingerprints for live grant destinations.
+    pub fn playing(&mut self) -> Vec<(u64, String)> {
+        self.reap();
+        self.sessions
+            .iter()
+            .filter(|session| session.streams.playing())
+            .map(|session| (session.alias, hex::encode(session.owner)))
+            .collect()
+    }
     /// List exact owners and scopes available to the local operator.
     pub fn describe(&mut self) {
         self.reap();
