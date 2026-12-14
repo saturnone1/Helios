@@ -28,7 +28,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 | Setup, sign in, navigation, sign out | Headless Edge on a new real loopback host, using a new private profile. Anonymous settings change rejected before login and after logout. | Cross-browser and platform coverage |
 | Enrollment | Two live requests, keyboard target selection, PIN field bound to the selected ID, stale denial, full Rust Moonlight enrollment, stored certificate | Automatic background updates |
 | Device management | Paired client successfully listed apps, disable denied access, enable restored it and unpair revoked access | Multi-device unpair-all browser verification |
-| Applications | Add, edit, remove, stale editor denial, authenticated client list, and capture from the added app ID. Executable, arguments and working directory are backed by the launch catalog. | Online cover search/upload, elevation, and process-tree exit policies |
+| Applications | Add, edit, remove, stale editor denial, authenticated client list, and capture from the added app ID. Executable, arguments and working directory are backed by the launch catalog. | Online cover search, elevation, and process-tree exit policies |
 | Settings | Search key and focus editor, persisted hostname, explicit restart followed by fresh sign-in and active hostname check. Software preset save/restore; keyboard and mouse preferences are consumed after control-message authentication. | See per-key inventory below |
 | Diagnostics and lifecycle | Observed bound ports, FFmpeg file check, filtered host events, ready-generation and shutdown routes | Full legacy logs and OS-level actions. The platform recovery contract lists unavailable actions and reasons. |
 | File grants | A real paired client played a synthetic owned window. The browser granted a destination to its session and the same alias was rejected after playback ended. | Cross-platform browser verification |
@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.3 legacy option inventory
+## RC.4 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -45,11 +45,11 @@ Source: `src_assets/common/assets/web/configs/config_tabs.json`. The rows below 
 | Group | Keys backed by Rust browser edits | Outstanding legacy keys |
 |---|---|---|
 | general | `sunshine_name`, `global_prep_cmd`, `min_log_level` | `locale`, `session_host_prelogin`, `session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms`, `session_host_seat`, `notify_pre_releases`, `system_tray` |
-| input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `always_send_scancodes`, `high_resolution_scrolling`, `native_pen_touch` |
+| input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win`, `high_resolution_scrolling` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `always_send_scancodes`, `native_pen_touch` |
 | av | `max_bitrate`, `stream_audio` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `adapter_name`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping`, `minimum_fps_target` |
 | network | `ping_timeout`, `packetsize`, `external_ip` | `upnp`, `address_family`, `bind_address`, `port`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
-| files | `file_apps`, `log_path` | `credentials_file`, `pkey`, `cert`, `file_state` |
-| advanced | `min_threads`, `encoder` | `fec_percentage`, `qp`, `hevc_mode`, `av1_mode`, `capture`, `fp16_sdr_gamma_encoded` |
+| files | `file_apps`, `log_path`, `credentials_file`, `cert`, `pkey`, `file_state` | — |
+| advanced | `min_threads`, `encoder`, `fec_percentage`, `qp` | `hevc_mode`, `av1_mode`, `capture`, `fp16_sdr_gamma_encoded` |
 | nv | — | `nvenc_preset`, `nvenc_twopass`, `nvenc_spatial_aq`, `nvenc_vbv_increase`, `nvenc_realtime_hags`, `nvenc_split_encode`, `nvenc_latency_over_power`, `nvenc_opengl_vulkan_on_dxgi`, `nvenc_h264_cavlc` |
 | qsv | — | `qsv_preset`, `qsv_coder`, `qsv_slow_hevc` |
 | amd | `amd_usage`, `amd_rc`, `amd_enforce_hrd`, `amd_max_au_size`, `amd_quality`, `amd_preanalysis`, `amd_vbaq`, `amd_coder` | — |
@@ -99,3 +99,26 @@ Staging directory: `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.3`. I
 | payload/Sunshine-Operator.exe | E4EB63B83F6E6335F68D5FC23B7405223FE3E99772013ED0C5BFB66B4C9D4782 |
 | payload/sunshine-host.exe | 84878CF2C30A2786C6F2D3A59EE160C002F4834251F789B522349F1CA9C6AE79 |
 | SHA256SUMS | 832407CDD69CCB041BD3807A61DBB53B909F3CD81929F75FDDA91D15EC96DB0C |
+
+## Candidate 0.1.0-web-rc.4
+
+RC.4 backs **35 of 104** baseline settings on Windows. The remaining 69 are listed with their subsystem and implementation or fixture requirements in [the control trace](WEB-CONTROL-TRACE.md). The installer verifier for RC.3 was active at dispatch. RC.4 requires its own independent installer verification.
+
+| Subsystem | Isolated verification and limits |
+|---|---|
+| Host identity and browser authentication | The browser selected a pre-provisioned private account verifier and separately selected a matching PEM certificate/private key. Mismatched PEM selection failed before save. The TLS listener presented the expected SHA-256 certificate fingerprint after restart. Browser login switched usernames and returned to the prior account after restoring its file selection. Scheme and path support are restricted to private profile files. |
+| Device state | The authenticated browser selected a separate .devices.json file. Real pairing populated it. Selecting an empty store denied the paired client's app-list access. Restore and restart re-enabled access. The selected store retains the profile host identifier and tracks enabled and disabled certificates atomically. Original PEM stores remain available. |
+| Video transport | Rust generated GameStream Cauchy recovery shards over GF(256), encrypted each with its own counter and emitted recovery packets during paired capture at 20%. Isolated unit tests checked the nanors matrix and single-byte reconstruction. The Rust file-mode client consumes data shards and skips parity. Network-loss repair on a stock client remains unverified. The managed transport handles a requested minimum of zero to two parity packets with FEC enabled. |
+| Encoder | Software H.264 and AMD AMF both passed paired capture. The AMF run selected CQP with I/P quantizer 32 through the browser. The packaged encoder supports both options. Quantizer impact on image quality was not measured. Synthetic input to the same FFmpeg produced real AMD output, while QSV failed to create an MFX session (-9) and NVENC could not load nvEncodeAPI64.dll. |
+| Application management | The browser uploaded a PNG into the private profile, removed the original source and decoded the saved image through the authenticated route. Upload rejects unauthenticated and cross-origin mutations and uses the application catalog revision. The 390px and 1280px browser checks verified upload keyboard focus and horizontal fit. An additional paired launch excluded global prep and cleanup while retaining the application-specific steps. |
+| Input | Fine wheel mode passed a negative 37-unit horizontal delta to a test-owned Win32 message-only window. Coarse mode accumulated vertical movement into a 120-unit notch independently of horizontal movement. Browser save and restart readback passed. Physical wheel hardware and end-to-end gesture timing remain open. |
+
+Unimplemented application flows include online cover search, elevation, automatic detachment of launcher processes, waiting for descendant processes and a graceful process-group exit timeout. Pending portable work includes locale rendering, minimum-frame scheduling, coded input delivery and remaining network configuration. Host-wide listen policy, driver installation, session hosting and display recovery require separately scoped backends and authorized disposable fixtures. Tests used only synthetic files, browser profiles, local video frames and loopback ports. Screenshot filenames are apps-390.png, apps-1280.png, pin-390.png and pin-1280.png.
+
+Staging directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.4`. Use the payload subdirectory with the same browser-first launcher and free loopback port group as RC.3.
+
+| Artifact | SHA-256 |
+|---|---|
+| payload/Sunshine-Operator.exe | 163D5D992B7D0533E63564ADBF95C805AF1635055D36740571C7857E544766EE |
+| payload/sunshine-host.exe | 6CB64BFE8065A2EC402366D3275A9E5C6E643E2876871615F79A0EAD8273CDE2 |
+| SHA256SUMS | 714CEC9D3EEB199BEFB54D4E78AFEB3C7A7B090AEA4C8E66552E8CCC37431A64 |

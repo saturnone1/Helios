@@ -35,15 +35,18 @@ impl App {
         fs::File::open(path)?
             .take(4194305)
             .read_to_end(&mut bytes)?;
-        if bytes.len() < 45
-            || bytes.len() > 4194304
-            || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
-            || !bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
-        {
+        if !valid_png(&bytes) {
             return Err(invalid());
         }
         Ok(bytes)
     }
+}
+/// Limit cover uploads and local covers to PNG raster data.
+fn valid_png(bytes: &[u8]) -> bool {
+    !(bytes.len() < 45
+        || bytes.len() > 4194304
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+        || !bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82"))
 }
 /// A monotonically versioned app list. Deleted IDs are never reassigned.
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -156,6 +159,47 @@ impl Catalog {
             return Err(io::Error::other("Select an application to delete."));
         }
         self.commit(dir, staged)
+    }
+    /// Install one uploaded PNG in the private profile and version its application association.
+    pub fn upload_cover(&mut self, dir: &Path, rev: u64, id: u32, bytes: &[u8]) -> io::Result<()> {
+        if rev != self.revision || !self.entries.contains_key(&id) || !valid_png(bytes) {
+            return Err(io::Error::other("Invalid PNG or stale application."));
+        }
+        let folder = dir.join("uploaded-covers");
+        match fs::create_dir(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            res => res?,
+        }
+        let m = fs::symlink_metadata(&folder)?;
+        if !m.is_dir() {
+            return Err(io::Error::other("Invalid cover folder."));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("Invalid cover folder."));
+            }
+        }
+        let path = folder.join(format!("{}.png", hex::encode(openssl::sha::sha256(bytes))));
+        let new = !path.try_exists()?;
+        if new {
+            let mut total = bytes.len() as u64;
+            for entry in fs::read_dir(&folder)? {
+                total = total.saturating_add(entry?.metadata()?.len());
+            }
+            if total > 32 * 1024 * 1024 {
+                return Err(io::Error::other("Cover storage is full."));
+            }
+            super::profile::replace_bytes(&path, bytes)?;
+        }
+        let mut staged = self.clone();
+        staged.entries.get_mut(&id).unwrap().cover = path.to_string_lossy().into_owned();
+        let result = self.commit(dir, staged);
+        if new && result.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        result
     }
     /// Restore the preceding catalog without recycling identifiers or accepting stale forms.
     pub fn restore(&mut self, dir: &Path, revision: u64) -> io::Result<()> {

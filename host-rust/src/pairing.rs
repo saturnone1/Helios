@@ -36,6 +36,7 @@ pub struct Pairing {
     key: PKey<Private>,
     cert: X509,
     dir: PathBuf,
+    state_file: String,
     clients: Vec<X509>,
     dormant: Vec<X509>,
     active: BTreeMap<String, Exchange>,
@@ -66,11 +67,76 @@ fn crypt(key: &[u8; 16], mode: Mode, data: &[u8]) -> io::Result<Vec<u8>> {
     out.truncate(n);
     Ok(out)
 }
+/// One atomic, profile-bound set of enabled and inactive pairing certificates.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DeviceState {
+    host_id: String,
+    enabled: String,
+    disabled: String,
+}
+fn pem_list(certs: &[X509]) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    for cert in certs {
+        bytes.extend(cert.to_pem()?);
+    }
+    String::from_utf8(bytes).map_err(|_| rejected())
+}
+/// Validate a named trust store before selection. A new store begins with no enrolled devices.
+pub fn read_device_state(dir: &Path, name: &str) -> io::Result<(Vec<X509>, Vec<X509>)> {
+    let bytes = match super::profile::read_private_file(&dir.join(name), 8 * 1024 * 1024) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        res => res?,
+    };
+    let data: DeviceState = serde_json::from_slice(&bytes)?;
+    if data.host_id != fs::read_to_string(dir.join("host.id"))? {
+        return Err(rejected());
+    }
+    let parse = |s: String| -> io::Result<Vec<X509>> {
+        if s.is_empty() {
+            Ok(vec![])
+        } else {
+            let certs = X509::stack_from_pem(s.as_bytes())?;
+            if certs.is_empty() {
+                return Err(rejected());
+            }
+            Ok(certs)
+        }
+    };
+    Ok((parse(data.enabled)?, parse(data.disabled)?))
+}
+/// Validate the actual pair at save time and on startup, before accepting an enrollment.
+pub fn configured_identity(
+    dir: &Path,
+    media: &crate::preferences::Media,
+) -> io::Result<(PKey<Private>, X509)> {
+    let (key, cert) = if media.pkey.is_empty() && media.cert.is_empty() {
+        let pem = super::profile::read_private_file(&dir.join("identity.pem"), 65536)?;
+        (PKey::private_key_from_pem(&pem)?, X509::from_pem(&pem)?)
+    } else {
+        let key = super::profile::read_private_file(&dir.join(&media.pkey), 65536)?;
+        let cert = super::profile::read_private_file(&dir.join(&media.cert), 65536)?;
+        (
+            PKey::private_key_from_pem_passphrase(&key, b"")?,
+            X509::from_pem(&cert)?,
+        )
+    };
+    let rsa = key.rsa()?;
+    let now = Asn1Time::days_from_now(0)?;
+    if cert.not_before() > now.as_ref()
+        || cert.not_after() < now.as_ref()
+        || rsa.size() != 256
+        || !rsa.check_key()?
+        || !key.public_eq(cert.public_key()?.as_ref())
+    {
+        return Err(rejected());
+    }
+    Ok((key, cert))
+}
 impl Pairing {
     /// Load or atomically publish the profile-local RSA identity and load enrolled peers.
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path, media: &crate::preferences::Media) -> io::Result<Self> {
         let path = dir.join("identity.pem");
-        if !path.try_exists()? {
+        if media.pkey.is_empty() && !path.try_exists()? {
             let key = PKey::from_rsa(Rsa::generate(2048)?)?;
             let mut name = X509NameBuilder::new()?;
             name.append_entry_by_text("CN", "Sunshine Rust Host")?;
@@ -90,12 +156,7 @@ impl Pairing {
             pem.extend(key.private_key_to_pem_pkcs8()?);
             super::profile::replace(&path, std::str::from_utf8(&pem).map_err(|_| rejected())?)?;
         }
-        let pem = fs::read(path)?;
-        let key = PKey::private_key_from_pem(&pem)?;
-        let cert = X509::from_pem(&pem)?;
-        if !key.public_eq(cert.public_key()?.as_ref()) {
-            return Err(rejected());
-        }
+        let (key, cert) = configured_identity(dir, media)?;
         let read = |name: &str| -> io::Result<Vec<X509>> {
             match fs::read(dir.join(name)) {
                 Ok(bytes) if bytes.is_empty() => Ok(vec![]),
@@ -104,16 +165,32 @@ impl Pairing {
                 Err(e) => Err(e),
             }
         };
-        let clients = read("clients.pem")?;
-        let dormant = read("disabled-clients.pem")?;
+        let (clients, dormant) = if media.file_state.is_empty() {
+            (read("clients.pem")?, read("disabled-clients.pem")?)
+        } else {
+            read_device_state(dir, &media.file_state)?
+        };
         Ok(Self {
             key,
             cert,
             dir: dir.into(),
+            state_file: media.file_state.clone(),
             clients,
             dormant,
             active: BTreeMap::new(),
         })
+    }
+    /// Commit a named store as a single snapshot before advancing in-memory trust.
+    fn persist_named(&self, clients: &[X509], dormant: &[X509]) -> io::Result<()> {
+        let data = serde_json::to_string(&DeviceState {
+            host_id: fs::read_to_string(self.dir.join("host.id"))?,
+            enabled: pem_list(clients)?,
+            disabled: pem_list(dormant)?,
+        })?;
+        if data.len() > 8 * 1024 * 1024 {
+            return Err(io::Error::other("Device store is full."));
+        }
+        super::profile::replace(&self.dir.join(&self.state_file), &data)
     }
     /// Build an mTLS acceptor with the enrolled peers as its only trust anchors.
     pub fn tls(&self) -> io::Result<SslAcceptor> {
@@ -193,13 +270,19 @@ impl Pairing {
                 std::str::from_utf8(&pem).map_err(|_| rejected())?,
             )
         };
-        if dormant != self.dormant {
-            persist("disabled-clients.pem", &dormant)?;
-            self.dormant = dormant;
-        }
-        if clients != self.clients {
-            persist("clients.pem", &clients)?;
+        if !self.state_file.is_empty() {
+            self.persist_named(&clients, &dormant)?;
             self.clients = clients;
+            self.dormant = dormant;
+        } else {
+            if dormant != self.dormant {
+                persist("disabled-clients.pem", &dormant)?;
+                self.dormant = dormant;
+            }
+            if clients != self.clients {
+                persist("clients.pem", &clients)?;
+                self.clients = clients;
+            }
         }
         self.active.retain(|_, exchange| !selected(&exchange.cert));
         targets.iter().map(|c| Ok(sha256(&c.to_der()?))).collect()
@@ -327,15 +410,17 @@ impl Pairing {
                     return Err(rejected());
                 }
                 if !self.trusted(&e.cert) {
-                    let mut pem = Vec::new();
-                    for cert in self.clients.iter().chain(std::iter::once(&e.cert)) {
-                        pem.extend(cert.to_pem()?);
+                    let mut clients = self.clients.clone();
+                    clients.push(e.cert);
+                    if self.state_file.is_empty() {
+                        super::profile::replace(
+                            &self.dir.join("clients.pem"),
+                            &pem_list(&clients)?,
+                        )?;
+                    } else {
+                        self.persist_named(&clients, &self.dormant)?;
                     }
-                    super::profile::replace(
-                        &self.dir.join("clients.pem"),
-                        std::str::from_utf8(&pem).map_err(|_| rejected())?,
-                    )?;
-                    self.clients.push(e.cert);
+                    self.clients = clients;
                 }
                 super::events::record("Device enrolled", Some(request));
                 println!("pair {request} enrolled device={id:?}");
@@ -362,7 +447,7 @@ mod tests {
         rand_bytes(&mut nonce).unwrap();
         let dir = std::env::temp_dir().join(hex::encode(nonce));
         fs::create_dir(&dir).unwrap();
-        let mut host = Pairing::open(&dir).unwrap();
+        let mut host = Pairing::open(&dir, &Default::default()).unwrap();
         let cert = hex::encode(host.cert.to_pem().unwrap());
         let salt = hex::encode(nonce);
         assert!(host.begin(1, "a", &cert, "00", *b"1234").is_err());
@@ -388,7 +473,7 @@ mod tests {
         );
         assert!(host.clients.is_empty());
         assert!(!dir.join("clients.pem").exists());
-        let reopened = Pairing::open(&dir).unwrap();
+        let reopened = Pairing::open(&dir, &Default::default()).unwrap();
         assert_eq!(reopened.cert, host.cert);
         fs::remove_dir_all(dir).unwrap();
     }

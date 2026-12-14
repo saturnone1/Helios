@@ -1,6 +1,6 @@
 //! Exercise the Rust management listener with a disposable profile and Chromium.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -70,9 +70,10 @@ async function ports() {
     await page.locator("[name=password]").fill(pass);
     await page.locator("[name=confirm]").fill(pass);
     await page.getByRole("button", { name: "Create account" }).click();
+    let loginUser = "operator";
     async function login() {
       await page.goto(address + "/login");
-      await page.locator("[name=user]").fill("operator");
+      await page.locator("[name=user]").fill(loginUser);
       await page.locator("[name=password]").fill(pass);
       await page.getByRole("button", { name: "Sign in" }).click();
       await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
@@ -193,7 +194,92 @@ async function ports() {
     await page
       .getByLabel("Event log filename in this profile")
       .fill("operator.log");
+    const originalRecord = await fs.readFile(
+      path.join(root, "web-account"),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(root, "fixture.account"),
+      originalRecord.replace(/^operator/, "fixture-admin"),
+      { mode: 0o600 }
+    );
+    await page
+      .getByLabel("Paired device state filename")
+      .fill("current.devices.json");
+    await page.getByLabel("Browser account filename").fill("fixture.account");
+    const tls = require("node:tls");
+    const activeCertificate = () =>
+      new Promise((ok, fail) => {
+        const socket = tls.connect({
+          host: "127.0.0.1",
+          port: base - 5,
+          rejectUnauthorized: false,
+        });
+        socket.once("secureConnect", () => {
+          const fp = socket.getPeerCertificate().fingerprint256;
+          socket.destroy();
+          ok(fp);
+        });
+        socket.once("error", fail);
+        socket.setTimeout(4000, () => socket.destroy(Error("TLS timeout")));
+      });
+    const originalCertificate = await activeCertificate();
+    assert(originalCertificate);
+    const certFile = path.join(root, "fixture.cert.pem");
+    const keyFile = path.join(root, "fixture.key.pem");
+    execFileSync(
+      process.env.SUNSHINE_TEST_OPENSSL || "openssl",
+      [
+        "req",
+        "-new",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=fixture",
+        "-keyout",
+        keyFile,
+        "-out",
+        certFile,
+      ],
+      { windowsHide: true, stdio: "ignore" }
+    );
+    const alternateCertificate = new (require("node:crypto").X509Certificate)(
+      await fs.readFile(certFile)
+    ).fingerprint256;
+    assert.notEqual(alternateCertificate, originalCertificate);
+    const fallbackPem = await fs.readFile(
+      path.join(root, "identity.pem"),
+      "utf8"
+    );
+    const certOnly = new (require("node:crypto").X509Certificate)(
+      fallbackPem
+    ).toString();
+    await fs.writeFile(path.join(root, "mismatch.cert.pem"), certOnly);
+    await page.getByLabel("Host private key filename").fill("fixture.key.pem");
+    await page
+      .getByLabel("Host certificate filename")
+      .fill("mismatch.cert.pem");
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    assert((await page.locator("main").innerText()).includes("invalid"));
+    assert.equal(await activeCertificate(), originalCertificate);
+    await page
+      .getByLabel("Application catalog filename in this profile")
+      .fill("fixture.apps.json");
+    await page
+      .getByLabel("Event log filename in this profile")
+      .fill("operator.log");
+    await page
+      .getByLabel("Paired device state filename")
+      .fill("current.devices.json");
+    await page.getByLabel("Browser account filename").fill("fixture.account");
+    await page.getByLabel("Host private key filename").fill("fixture.key.pem");
+    await page.getByLabel("Host certificate filename").fill("fixture.cert.pem");
     await page.getByLabel("Advertised external IP").fill("192.0.2.7");
+    await page.getByLabel("High-resolution scrolling").uncheck();
     await page.getByLabel("Map right Alt to Windows").check();
     await page
       .getByText("Global preparation commands", { exact: true })
@@ -201,6 +287,7 @@ async function ports() {
     await page.getByLabel("Global before launch").fill(step("G"));
     await page.getByLabel("Global cleanup").fill(step("g"));
     await page.locator("[name=max_bitrate]").fill("4000");
+    await page.getByLabel("Video FEC redundancy").fill("20");
     await page.locator("[name=packetsize]").fill("1200");
     await page.locator("[name=ping_timeout]").fill("11000");
     await page.locator("[name=keybindings]").fill("[65,66]");
@@ -211,12 +298,20 @@ async function ports() {
     if (process.env.SUNSHINE_TEST_AMF) {
       await page.getByText("AMD AMF encoder", { exact: true }).click();
       await page.locator("[name=amd_quality]").selectOption("speed");
+      await page.locator("[name=amd_rc]").selectOption("cqp");
+      await page.getByLabel("Constant-QP quantizer").fill("32");
     }
     await page.getByRole("button", { name: "Save stream settings" }).click();
     await page.getByRole("button", { name: "Restart host" }).click();
     await page.waitForTimeout(600);
+    loginUser = "fixture-admin";
     await login();
     await page.goto(address + "/config");
+    assert.equal(
+      await page.getByLabel("High-resolution scrolling").isChecked(),
+      false
+    );
+    assert.equal(await activeCertificate(), alternateCertificate);
     assert.equal(await page.locator("[name=max_bitrate]").inputValue(), "4000");
     assert(
       (await beforeDiscovery()).includes("<ExternalIP>192.0.2.7</ExternalIP>")
@@ -277,6 +372,33 @@ async function ports() {
       .fill([step("a"), step("b")].join("\n"));
     await page.getByRole("button", { name: "Save application" }).click();
     await page.getByRole("heading", { name: "Browser fixture" }).waitFor();
+    const uploadRow = page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Browser fixture" }) });
+    await uploadRow.getByText("Upload cover", { exact: true }).click();
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const picker = uploadRow.getByLabel("PNG cover file");
+      await picker.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.locator(":focus").innerText(), "Upload PNG");
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth
+        )
+      );
+      if (process.argv[3])
+        await page.screenshot({
+          path: path.join(process.argv[3], "apps-" + width + ".png"),
+        });
+    }
+    await uploadRow
+      .getByLabel("PNG cover file")
+      .setInputFiles(path.join(root, "fixture.png"));
+    await uploadRow.getByRole("button", { name: "Upload PNG" }).click();
+    await page.getByText("Application cover saved.").waitFor();
+    await page.getByRole("link", { name: "View applications" }).click();
+    await fs.unlink(path.join(root, "fixture.png"));
     assert(
       await page.locator("img[src='/covers/2']").evaluate(async (img) => {
         await img.decode();
@@ -366,6 +488,12 @@ async function ports() {
             await fs.readFile(path.join(root, "captured-output.txt"), "utf8")
           )
         );
+        await page.goto(address + "/troubleshooting?q=FEC");
+        assert(
+          (await page.locator("main").innerText()).includes(
+            "Video FEC recovery packet emitted"
+          )
+        );
         await page.goto(address + "/troubleshooting?q=Video%20encoder");
         assert(
           (await page.locator("main").innerText()).includes(
@@ -401,6 +529,13 @@ async function ports() {
           await page.getByLabel("Key repeat frequency").inputValue(),
           "16.5"
         );
+        await page.goto(address + "/apps");
+        const editRow = page.locator("section").filter({
+          has: page.getByRole("heading", { name: "Browser fixture" }),
+        });
+        await editRow.getByText("Edit application", { exact: true }).click();
+        await editRow.getByLabel("Exclude global preparation commands").check();
+        await editRow.getByRole("button", { name: "Save application" }).click();
         const silent = path.join(root, "silent");
         const videoOnly = client(["--capture-app", target, peer, "2", silent]);
         videoOnly.stdout.resume();
@@ -411,12 +546,40 @@ async function ports() {
         );
         assert((await fs.stat(path.join(silent, "video.h264"))).size > 0);
         assert.equal((await fs.stat(path.join(silent, "audio.s16le"))).size, 0);
+        for (
+          let i = 0;
+          i < 40 && (await fs.readFile(trace, "utf8")) !== "GABbagABba";
+          i++
+        )
+          await page.waitForTimeout(100);
+        assert.equal(await fs.readFile(trace, "utf8"), "GABbagABba");
       }
       async function canList() {
         const proc = client(["--applist", target, peer]);
         proc.stdout.resume();
         return (await new Promise((ok) => proc.once("exit", ok))) === 0;
       }
+      const stateData = JSON.parse(
+        await fs.readFile(path.join(root, "current.devices.json"), "utf8")
+      );
+      assert(stateData.enabled.includes("BEGIN CERTIFICATE"));
+      await page.goto(address + "/config");
+      await page
+        .getByLabel("Paired device state filename")
+        .fill("empty.devices.json");
+      await page.getByRole("button", { name: "Save stream settings" }).click();
+      await page.getByRole("button", { name: "Restart host" }).click();
+      await page.waitForTimeout(650);
+      await login();
+      assert.equal(await canList(), false);
+      await page.goto(address + "/config");
+      await page
+        .getByRole("button", { name: "Restore previous stream settings" })
+        .click();
+      await page.getByRole("button", { name: "Restart host" }).click();
+      await page.waitForTimeout(650);
+      await login();
+      assert.equal(await canList(), true);
       await page.goto(address + "/clients");
       await page.getByRole("button", { name: "Disable device" }).click();
       assert.equal(await canList(), false);
@@ -447,6 +610,7 @@ async function ports() {
       .click();
     await page.getByRole("link", { name: "View applications" }).click();
     await page.getByRole("heading", { name: "Renamed fixture" }).waitFor();
+    assert.equal(await activeCertificate(), alternateCertificate);
     await page.goto(address + "/config");
     await page.getByLabel("Find a setting").fill("sw_preset");
     await page.getByRole("button", { name: "Search settings" }).click();
@@ -491,6 +655,10 @@ async function ports() {
     await page
       .getByLabel("Application catalog filename in this profile")
       .fill("alternate.apps.json");
+    await page.getByLabel("Browser account filename").fill("web-account");
+    await page.getByLabel("Host private key filename").fill("");
+    await page.getByLabel("Host certificate filename").fill("");
+    await page.getByLabel("Video FEC redundancy").fill("0");
     await page.getByLabel("Advertised external IP").fill("");
     await page.getByLabel("Minimum event level").fill("6");
     await page.getByRole("button", { name: "Save stream settings" }).click();
@@ -500,7 +668,9 @@ async function ports() {
     );
     await page.getByRole("button", { name: "Restart host" }).click();
     await page.waitForTimeout(600);
+    loginUser = "operator";
     await login();
+    assert.equal(await activeCertificate(), originalCertificate);
     assert(!(await beforeDiscovery()).includes("<ExternalIP>"));
     assert.equal(
       (await fs.readFile(path.join(root, "operator.log"), "utf8")).split(
@@ -519,12 +689,14 @@ async function ports() {
       .click();
     await page.getByRole("button", { name: "Restart host" }).click();
     await page.waitForTimeout(600);
+    loginUser = "fixture-admin";
     await login();
     await page.goto(address + "/apps");
     await page.getByRole("heading", { name: "Renamed fixture" }).waitFor();
     assert(
       (await beforeDiscovery()).includes("<ExternalIP>192.0.2.7</ExternalIP>")
     );
+    assert.equal(await activeCertificate(), alternateCertificate);
     await page.goto(address + "/logout");
     await page.getByRole("button", { name: "Sign out" }).click();
     assert.equal(

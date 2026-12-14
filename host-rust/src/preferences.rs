@@ -28,6 +28,13 @@ pub struct Media {
     pub log_path: String,
     /// Profile-local JSON application catalog selected for the next host generation.
     pub file_apps: String,
+    /// Existing browser verifier stored under a private profile filename.
+    pub credentials_file: String,
+    /// Optional separate profile-local device trust state.
+    pub file_state: String,
+    /// Optional existing RSA private key and its matching certificate in this profile.
+    pub pkey: String,
+    pub cert: String,
     /// Global steps precede application-specific steps unless excluded by the application.
     pub global_prep: Vec<crate::preparation::Step>,
     /// Optional informational address in discovery XML.
@@ -36,6 +43,8 @@ pub struct Media {
     pub stream_audio: bool,
     /// Map right Alt to left Windows when an explicit binding does not supersede it.
     pub rightalt_to_win: bool,
+    /// Send sub-notch mouse wheel deltas to Windows applications.
+    pub high_resolution_scrolling: bool,
     /// Delay in milliseconds, with zero disabling host-generated key repeats.
     pub key_repeat_delay: u32,
     /// Maximum number of host-generated repeats per second.
@@ -44,6 +53,10 @@ pub struct Media {
     pub amd: std::collections::BTreeMap<String, String>,
     /// Video bitrate ceiling in kbit/s. Zero keeps the negotiated rate.
     pub max_bitrate: u32,
+    /// I/P quantization for an explicitly selected AMF constant-QP session.
+    pub qp: u8,
+    /// Extra video recovery packets per hundred data packets.
+    pub fec_percentage: u8,
     /// Threads requested from the software encoder.
     pub min_threads: u8,
     /// Profile override, or automatic selection via the host environment.
@@ -100,10 +113,15 @@ impl Default for Media {
             min_log_level: 2,
             log_path: String::new(),
             file_apps: "web-apps.json".into(),
+            credentials_file: "web-account".into(),
+            file_state: String::new(),
+            pkey: String::new(),
+            cert: String::new(),
             global_prep: vec![],
             external_ip: None,
             stream_audio: true,
             rightalt_to_win: false,
+            high_resolution_scrolling: true,
             key_repeat_delay: 500,
             key_repeat_frequency: 24.9,
             amd: Default::default(),
@@ -111,6 +129,8 @@ impl Default for Media {
             ping_timeout: 10000,
             keybindings: vec![],
             max_bitrate: 0,
+            qp: 28,
+            fec_percentage: 0,
             min_threads: 2,
             encoder: "auto".into(),
             preset: "ultrafast".into(),
@@ -150,6 +170,15 @@ impl Saved {
         if !next.valid() || rev != saved.revision {
             return Err(io::Error::other("Invalid or stale settings"));
         }
+        if !next.file_state.is_empty() && next.file_state != saved.current.file_state {
+            crate::pairing::read_device_state(dir, &next.file_state)?;
+        }
+        if next.credentials_file != saved.current.credentials_file {
+            crate::admin::account_record(&dir.join(&next.credentials_file))?;
+        }
+        if next.pkey != saved.current.pkey || next.cert != saved.current.cert {
+            crate::pairing::configured_identity(dir, &next)?;
+        }
         if next.file_apps != saved.current.file_apps {
             crate::catalog::Catalog::open_file(dir, &[], &next.file_apps)?;
         }
@@ -181,8 +210,15 @@ fn safe_filename(name: &str, suffix: &str) -> bool {
 }
 impl Media {
     fn valid(&self) -> bool {
-        self.key_repeat_delay <= 60000
+        (self.pkey.is_empty() && self.cert.is_empty()
+            || safe_filename(&self.pkey, ".key.pem") && safe_filename(&self.cert, ".cert.pem"))
+            && (self.credentials_file == "web-account"
+                || safe_filename(&self.credentials_file, ".account"))
+            && (self.file_state.is_empty() || safe_filename(&self.file_state, ".devices.json"))
+            && self.key_repeat_delay <= 60000
             && (0.1..=120.0).contains(&self.key_repeat_frequency)
+            && self.fec_percentage <= 100
+            && self.qp <= 51
             && self.min_log_level <= 6
             && (self.log_path.is_empty() || safe_filename(&self.log_path, ".log"))
             && (self.file_apps == "web-apps.json" || safe_filename(&self.file_apps, ".apps.json"))

@@ -498,7 +498,8 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
     };
     let http = TcpListener::bind((bind, port))?;
     let rtsp = TcpListener::bind((bind, port + 21))?;
-    let pairing = Arc::new(Mutex::new(Pairing::open(Path::new(&args[1]))?));
+    let media = preferences::Saved::load(Path::new(&args[1]))?.current;
+    let pairing = Arc::new(Mutex::new(Pairing::open(Path::new(&args[1]), &media)?));
     let tls = TcpListener::bind((bind, port - 5))?;
     for l in [&http, &rtsp, &tls] {
         l.set_nonblocking(true)?
@@ -509,7 +510,6 @@ fn run(next: &mut u64, management: &mut Option<Arc<tiny_http::Server>>) -> io::R
     }));
     state.lock().unwrap().launches.console = !web;
     {
-        let media = preferences::Saved::load(Path::new(&args[1]))?.current;
         let catalog =
             catalog::Catalog::open_file(Path::new(&args[1]), &args[3..], &media.file_apps)?;
         let mut st = state.lock().unwrap();

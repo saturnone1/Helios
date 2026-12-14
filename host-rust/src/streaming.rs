@@ -32,10 +32,11 @@ struct Format {
     size: usize,
     bitrate: u32,
     audio_ms: u32,
+    min_fec: u8,
 }
 
 impl Format {
-    fn parse(body: &str) -> Option<Self> {
+    fn parse(body: &str, fec_enabled: bool) -> Option<Self> {
         let attr = |name: &str| {
             body.lines()
                 .filter_map(|s| s.trim_end().strip_prefix("a=")?.split_once(':'))
@@ -84,6 +85,15 @@ impl Format {
             size: size as usize,
             bitrate,
             audio_ms,
+            min_fec: if fec_enabled {
+                attr("x-nv-vqos[0].fec.minRequiredFecPackets")
+                    .unwrap_or(0)
+                    .try_into()
+                    .ok()
+                    .filter(|n| *n <= 2)?
+            } else {
+                0
+            },
         })
     }
 }
@@ -152,7 +162,8 @@ impl Streams {
         if session != Some(&self.id) || self.setup != [true; 3] || self.worker.is_some() {
             return Err(invalid());
         }
-        self.format = Some(Format::parse(body).ok_or_else(invalid)?);
+        self.format =
+            Some(Format::parse(body, self.media.fec_percentage != 0).ok_or_else(invalid)?);
         Ok(())
     }
     /// Indicate whether a streaming worker currently owns the capture processes.
@@ -411,6 +422,11 @@ fn producers(
         };
     let encoder = if hardware { "h264_amf" } else { "libx264" };
     if hardware {
+        if media.amd.get("amd_rc").is_some_and(|mode| mode == "cqp") {
+            let qp = media.qp.to_string();
+            video.args(["-qp_i", &qp, "-qp_p", &qp]);
+            super::events::record(&format!("AMF constant-QP I/P {}", media.qp), None);
+        }
         for (key, value) in &media.amd {
             let (flag, arg) = crate::preferences::amd_option(key, value).ok_or_else(invalid)?;
             video.arg(format!("-{flag}")).arg(arg);
@@ -482,6 +498,8 @@ impl FocusInput {
         let release = match event {
             Input::Key(k, pressed) => Some((Input::Key(k, false), pressed)),
             Input::Button(b, pressed) => Some((Input::Button(b, false), pressed)),
+            #[cfg(windows)]
+            Input::Wheel(..) => None,
             Input::Position(..) => None,
         };
         if let Some((up, false)) = release
@@ -512,6 +530,25 @@ impl Drop for Runtime {
         if let Some(held) = &mut self.monitor_input {
             let _ = held.release(|e| self.target.deliver(e));
         }
+    }
+}
+/// Accumulate independent Windows wheel axes when a target expects traditional 120-unit steps.
+#[cfg(windows)]
+#[derive(Default)]
+struct Wheel([i32; 2]);
+#[cfg(windows)]
+impl Wheel {
+    fn translate(&mut self, event: Input, high_res: bool) -> Option<Input> {
+        if let Input::Wheel(amount, horizontal) = event {
+            let accumulated = &mut self.0[usize::from(horizontal)];
+            if !high_res {
+                *accumulated += i32::from(amount);
+                let steps = (*accumulated / 120).clamp(-273, 273) * 120;
+                *accumulated -= steps;
+                return (steps != 0).then_some(Input::Wheel(steps as i16, horizontal));
+            }
+        }
+        Some(event)
     }
 }
 /// Repeat the last pressed key for this authenticated stream until release or loss of focus.
@@ -631,7 +668,10 @@ impl Runtime {
     }
     fn run(&mut self, stop: &AtomicBool) -> io::Result<()> {
         let mut repeat = Repeat::default();
+        #[cfg(windows)]
+        let mut wheel = Wheel::default();
         let mut counters = Counters::default();
+        counters.configure_fec(self.media.fec_percentage, self.format.min_fec);
         let mut frame = H264::default();
         let mut buf = [0u8; 2048];
         let mut last = [Instant::now(); 2];
@@ -643,6 +683,7 @@ impl Runtime {
                 && !self.target.focused()
             {
                 repeat.0 = None;
+                wheel.0 = [0; 2];
                 held.release(|e| self.target.deliver(e))?;
             }
             for child in &mut self.children.0 {
@@ -668,6 +709,12 @@ impl Runtime {
                                 .filter(|event| self.media.permits(event))
                                 .map(|event| self.media.map_input(event))
                         {
+                            #[cfg(windows)]
+                            let Some(event) =
+                                wheel.translate(event, self.media.high_resolution_scrolling)
+                            else {
+                                continue;
+                            };
                             #[cfg(windows)]
                             if let Some(held) = &mut self.monitor_input {
                                 if self.target.focused() {
@@ -790,6 +837,12 @@ fn input(key: &[u8; 16], previous: &mut Option<u32>, data: &[u8]) -> Option<Inpu
             let (x, y, w, h) = (field(12), field(14), field(18), field(20));
             (w > 0 && h > 0 && x <= w && y <= h).then_some(Input::Position(x, y, w, h))
         }
+        #[cfg(windows)]
+        10 if p.len() == 18 && p[12..14] == p[14..16] && p[16..] == [0, 0] => {
+            Some(Input::Wheel(i16::from_be_bytes([p[12], p[13]]), false))
+        }
+        #[cfg(windows)]
+        0x55000001 if p.len() == 14 => Some(Input::Wheel(i16::from_be_bytes([p[12], p[13]]), true)),
         k @ (8 | 9) if p.len() == 13 => Some(Input::Button(p[12], k == 8)),
         _ => None,
     }
@@ -798,6 +851,47 @@ fn input(key: &[u8; 16], previous: &mut Option<u32>, data: &[u8]) -> Option<Inpu
 #[cfg(test)]
 mod focus_tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn wheel_reaches_only_the_owned_message_window() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let mut wheel = Wheel::default();
+        assert!(wheel.translate(Input::Wheel(60, false), false).is_none());
+        assert!(wheel.translate(Input::Wheel(-40, true), false).is_none());
+        assert!(wheel.translate(Input::Wheel(60, false), false) == Some(Input::Wheel(120, false)));
+        // The test owns a message-only HWND; delivery never touches the desktop input queue.
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let target = Target {
+                pid: std::process::id(),
+                window: hwnd as usize,
+            };
+            target
+                .deliver(wheel.translate(Input::Wheel(-37, true), true).unwrap())
+                .unwrap();
+            let mut msg = std::mem::zeroed();
+            let received = PeekMessageW(&mut msg, hwnd, WM_MOUSEHWHEEL, WM_MOUSEHWHEEL, PM_REMOVE);
+            DestroyWindow(hwnd);
+            assert_ne!(received, 0);
+            assert_eq!((msg.wParam >> 16) as i16, -37);
+        }
+    }
     #[test]
     fn focus_loss_releases_only_delivered_events_once() {
         let mut held = FocusInput::default();

@@ -57,6 +57,32 @@ fn header<'a>(r: &'a Request, key: &'static str) -> Option<&'a str> {
     let v = it.next()?;
     it.next().is_none().then_some(v.value.as_str())
 }
+/// Read the single file part emitted by the browser, ignoring the untrusted supplied filename.
+fn uploaded_png<'a>(data: &'a [u8], boundary: &str) -> io::Result<&'a [u8]> {
+    let bad = || io::Error::other("Invalid cover form.");
+    let data = data
+        .strip_prefix(format!("--{boundary}\r\n").as_bytes())
+        .ok_or_else(bad)?;
+    let i = data
+        .windows(4)
+        .take(2048)
+        .position(|s| s == b"\r\n\r\n")
+        .ok_or_else(bad)?;
+    let headers = std::str::from_utf8(&data[..i]).map_err(|_| bad())?;
+    if !headers
+        .lines()
+        .any(|line| line.starts_with("Content-Disposition: form-data; name=\"cover\"; filename=\""))
+    {
+        return Err(bad());
+    }
+    let payload = &data[i + 4..];
+    let suffix = format!("\r\n--{boundary}--");
+    payload
+        .strip_suffix(b"\r\n")
+        .unwrap_or(payload)
+        .strip_suffix(suffix.as_bytes())
+        .ok_or_else(bad)
+}
 /// Frame the page using stable routes and a keyboard-accessible navigation bar.
 fn page(title: &str, path: &str, body: &str, authenticated: bool) -> String {
     let mut nav = String::new();
@@ -83,6 +109,7 @@ fn form(path: &str, fields: &str, label: &str) -> String {
 /// Keep browser credentials and state scoped to this profile and host generation.
 struct Admin {
     host: String,
+    account: PathBuf,
     dir: PathBuf,
     name: String,
     port: u16,
@@ -92,6 +119,23 @@ struct Admin {
     setup: Option<String>,
     session: Option<(String, Instant)>,
     retry: Instant,
+}
+/// Validate the selected private verifier before opening management or accepting a settings edit.
+pub fn account_record(path: &Path) -> io::Result<String> {
+    let bad = || io::Error::other("Invalid browser account file.");
+    let record = String::from_utf8(profile::read_private_file(path, 512)?).map_err(|_| bad())?;
+    let rows: Vec<_> = record.lines().collect();
+    if rows.len() != 3
+        || rows[0].is_empty()
+        || rows[0].len() > 64
+        || rows[0].chars().any(char::is_control)
+        || !rows[1..]
+            .iter()
+            .all(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(bad());
+    }
+    Ok(record)
 }
 /// Bind before announcing readiness. The private bootstrap file gates first-account creation.
 pub fn start(
@@ -105,7 +149,17 @@ pub fn start(
 ) -> io::Result<thread::JoinHandle<()>> {
     let host = format!("{id}.localhost:{}", port + 1);
     let mut bootstrap = None;
-    if !dir.join("web-account").try_exists()? {
+    let account_name = state
+        .lock()
+        .unwrap()
+        .launches
+        .media
+        .credentials_file
+        .clone();
+    let account = dir.join(&account_name);
+    if account_name != "web-account" || account.try_exists()? {
+        account_record(&account)?;
+    } else {
         let nonce = secret()?;
         let body = form(
             &format!("http://{host}/setup"),
@@ -121,6 +175,7 @@ pub fn start(
     println!("management http://{host}/");
     let mut admin = Admin {
         host,
+        account,
         dir: dir.into(),
         name,
         port,
@@ -164,6 +219,62 @@ impl Admin {
         let setup = self.setup.as_ref().is_some_and(|v| owns("setup", v));
         let mut fields = Fields::new();
         let origin = format!("http://{}", self.host);
+        // Upload forms have a dedicated bounded body and carry no management credentials in their URL.
+        if post && path.starts_with("/cover-upload/") {
+            let authorized = signed
+                && header(&r, "Host") == Some(self.host.as_str())
+                && header(&r, "Origin") == Some(&origin);
+            let scope = path
+                .strip_prefix("/cover-upload/")
+                .and_then(|p| p.split_once('/'))
+                .and_then(|(id, rev)| Some((id.parse::<u32>().ok()?, rev.parse::<u64>().ok()?)));
+            let boundary = header(&r, "Content-Type")
+                .and_then(|v| v.strip_prefix("multipart/form-data; boundary="))
+                .filter(|b| {
+                    !b.is_empty()
+                        && b.len() <= 70
+                        && b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                })
+                .map(str::to_owned);
+            let (code, note) = if !authorized {
+                (403, "Please sign in and upload from the application page.")
+            } else if let (Some((id, rev)), Some(boundary), Some(length)) =
+                (scope, boundary, r.body_length())
+            {
+                if length > 4196352 {
+                    (413, "Choose a PNG of at most 4 MiB.")
+                } else {
+                    let mut bytes = Vec::new();
+                    r.as_reader().take(4196353).read_to_end(&mut bytes)?;
+                    let result = uploaded_png(&bytes, &boundary).and_then(|png| {
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .launches
+                            .catalog
+                            .upload_cover(&self.dir, rev, id, png)
+                    });
+                    if result.is_ok() {
+                        (200, "Application cover saved.")
+                    } else {
+                        (
+                            409,
+                            "Could not save cover. Reload the application and choose a valid PNG.",
+                        )
+                    }
+                }
+            } else {
+                (400, "Choose a PNG file. Upload form is invalid.")
+            };
+            let body = page(
+                "Application cover",
+                "/apps",
+                &format!("<p role=status>{note}</p><a href=/apps>View applications</a>"),
+                signed,
+            );
+            let reply=Response::from_string(body).with_status_code(code).with_header(Header::from_bytes("Content-Type","text/html; charset=utf-8").unwrap()).with_header(Header::from_bytes("Cache-Control","no-store").unwrap()).with_header(Header::from_bytes("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'").unwrap());
+            return r.respond(reply);
+        }
         let valid = header(&r, "Host") == Some(self.host.as_str())
             && (r.method() == &Method::Get
                 || (post
@@ -352,14 +463,14 @@ impl Admin {
         }
         let salt = secret()?;
         profile::replace(
-            &self.dir.join("web-account"),
+            &self.account,
             &format!("{user}\n{salt}\n{}", derive(pass, &salt)?),
         )?;
         Ok(true)
     }
     /// Verify the account and compare equal-length hashes in constant time.
     fn check(&self, user: &str, pass: &str) -> io::Result<bool> {
-        let record = fs::read_to_string(self.dir.join("web-account"))?;
+        let record = account_record(&self.account)?;
         let fields: Vec<_> = record.lines().collect();
         Ok(fields.len() == 3
             && fields[0] == user
@@ -440,7 +551,7 @@ impl Admin {
                             }
                         }else{(vec![],None)};
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),rightalt_to_win:f.contains_key("rightalt"),
+                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -449,7 +560,7 @@ impl Admin {
                                 .map(|(k, v)| (k.clone(), v.clone()))
                                 .collect(),
                             packetsize:val("packetsize").parse().unwrap_or(1),ping_timeout:val("ping_timeout").parse().unwrap_or(0), keybindings:serde_json::from_str(val("keybindings")).unwrap_or_else(|_|vec![0]),
-                            max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
+                            fec_percentage:val("fec_percentage").parse().unwrap_or(255),qp:if cfg!(windows){val("qp").parse().unwrap_or(255)}else{28},max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
                             min_threads: val("min_threads").parse().unwrap_or(0),
                             encoder: val("encoder").into(),
                             preset: val("sw_preset").into(),
@@ -696,9 +807,10 @@ impl Admin {
                         format!("<img alt='' width=80 src='/covers/{id}'>")
                     };
                     body += &format!(
-                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Delete application</summary>{}</details></section>",
+                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Upload cover</summary><form method=post enctype=multipart/form-data action=/cover-upload/{id}/{}><label>PNG cover file (up to 4 MiB)<input required type=file accept=image/png name=cover></label><button>Upload PNG</button></form></details><details><summary>Delete application</summary>{}</details></section>",
                         esc(&app.name),
                         editor(Some(*id), app),
+                        catalog.revision,
                         form(
                             "/apps",
                             &format!(
@@ -738,6 +850,14 @@ impl Admin {
                     for (key, label, section) in [
                         ("sunshine_name", "Discovery hostname", "hostname"),
                         ("external_ip", "Advertised external IP", "external_ip"),
+                        ("pkey", "Host private key filename", "pkey"),
+                        ("cert", "Host certificate filename", "cert"),
+                        (
+                            "credentials_file",
+                            "Browser account filename",
+                            "credentials_file",
+                        ),
+                        ("file_state", "Paired device state filename", "file_state"),
                         ("file_apps", "Application catalog filename", "file_apps"),
                         ("log_path", "Event log filename", "log_path"),
                         ("min_log_level", "Minimum event level", "min_log_level"),
@@ -762,6 +882,7 @@ impl Admin {
                         ("keybindings", "Virtual key pairs", "keybindings"),
                         ("key_repeat_frequency", "Key repeat frequency", "input"),
                         ("key_repeat_delay", "Key repeat delay", "input"),
+                        ("fec_percentage", "Video FEC redundancy", "fec_percentage"),
                         ("packetsize", "Maximum packet size", "packetsize"),
                         ("ping_timeout", "Media ping timeout", "ping_timeout"),
                     ] {
@@ -771,6 +892,16 @@ impl Admin {
                         }
                     }
                     if cfg!(windows) {
+                        if "high_resolution_scrolling".contains(&search)
+                            || "high-resolution scrolling".contains(&search)
+                        {
+                            body += "<p><a href='#high_resolution_scrolling'>High-resolution scrolling</a></p>";
+                            found += 1;
+                        }
+                        if "qp".contains(&search) || "constant quantizer".contains(&search) {
+                            body += "<p><a href='#qp'>Constant-QP quantizer (qp)</a></p>";
+                            found += 1;
+                        }
                         for (key, _, _) in crate::preferences::AMD_OPTIONS {
                             if key.contains(&search) {
                                 body += &format!("<p><a href='#{key}'>{key}</a></p>");
@@ -810,7 +941,11 @@ impl Admin {
                         .collect::<String>()
                 };
                 let general = format!(
-                    "<h2>General</h2><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 name=key_repeat_frequency value={}></label>",
+                    "<h2>Profile files</h2><label>Paired device state filename<input id=file_state name=file_state value='{}'></label><p>Each .devices.json file has its own enrollment list. A new filename starts empty. Leave blank to use the original list.</p><label>Browser account filename<input id=credentials_file name=credentials_file value='{}'></label><p>Select an existing private profile .account verifier or the original web-account file. Sign in with that account after restarting.</p><p>To change the streaming identity, place a matching 2048-bit RSA key and current certificate in the private profile. Paired clients may require enrollment again. Leave both filenames empty to use the original identity.</p><label>Host private key filename (.key.pem)<input id=pkey name=pkey value='{}'></label><label>Host certificate filename (.cert.pem)<input id=cert name=cert value='{}'></label><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><h2>Host and session defaults</h2><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 name=key_repeat_frequency value={}></label>",
+                    esc(&saved.current.file_state),
+                    esc(&saved.current.credentials_file),
+                    esc(&saved.current.pkey),
+                    esc(&saved.current.cert),
                     esc(&saved.current.file_apps),
                     saved.current.min_log_level,
                     esc(&saved.current.log_path),
@@ -834,14 +969,31 @@ impl Admin {
                     saved.current.key_repeat_delay,
                     saved.current.key_repeat_frequency
                 );
+                let mut general = general;
+                if cfg!(windows) {
+                    general += &format!(
+                        "<label><input id=high_resolution_scrolling type=checkbox name=high_resolution_scrolling {}> High-resolution scrolling</label><p>Disabling this sends whole wheel notches to the application.</p>",
+                        if saved.current.high_resolution_scrolling {
+                            "checked"
+                        } else {
+                            ""
+                        }
+                    );
+                }
                 let mut amd = String::new();
                 if cfg!(windows) {
-                    amd.push_str(if search.starts_with("amd") {
-                        "<details open>"
-                    } else {
-                        "<details>"
-                    });
+                    amd.push_str(
+                        if search.starts_with("amd") || search == "qp" || search.contains("quant") {
+                            "<details open>"
+                        } else {
+                            "<details>"
+                        },
+                    );
                     amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when H.264 AMF is selected and the encoder can start.</p>");
+                    amd += &format!(
+                        "<label>Constant-QP quantizer (0–51)<input id=qp type=number name=qp min=0 max=51 value={}></label><p>Applies when AMF rate control is cqp.</p>",
+                        saved.current.qp
+                    );
                     for (key, _, values) in crate::preferences::AMD_OPTIONS {
                         let current = saved
                             .current
@@ -866,7 +1018,7 @@ impl Admin {
                     amd.push_str("</details>");
                 }
                 body += &format!(
-                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
+                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>Input</h2><label><input type=checkbox name=keyboard {}> Keyboard</label><label><input type=checkbox name=mouse {}> Mouse</label><h2 tabindex=-1 id=software>Software encoder</h2><label for=sw_preset>Preset</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>Tuning</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>Network</h2><label>Video FEC redundancy (%)<input id=fec_percentage type=number min=0 max=100 name=fec_percentage value={}></label><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>Video encoder</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
                     saved.revision,
                     if saved.current.keyboard {
                         "checked"
@@ -877,6 +1029,7 @@ impl Admin {
                     options(crate::preferences::PRESETS, &saved.current.preset),
                     options(crate::preferences::TUNES, &saved.current.tune),
                     serde_json::to_string(&saved.current.keybindings).unwrap(),
+                    saved.current.fec_percentage,
                     saved.current.packetsize,
                     saved.current.ping_timeout,
                     saved.current.max_bitrate,

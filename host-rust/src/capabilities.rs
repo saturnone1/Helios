@@ -64,17 +64,23 @@ pub fn settings(query: &str, windows: bool) -> String {
                     | "encoder"
                     | "ping_timeout"
                     | "packetsize"
+                    | "fec_percentage"
                     | "keybindings"
                     | "key_repeat_delay"
                     | "key_repeat_frequency"
                     | "external_ip"
                     | "min_log_level"
                     | "file_apps"
+                    | "credentials_file"
+                    | "file_state"
+                    | "cert"
+                    | "pkey"
                     | "log_path"
                     | "stream_audio"
                     | "global_prep_cmd"
                     | "key_rightalt_to_key_win"
-            ) || (windows && group.id == "amd")
+            ) || (windows
+                && (group.id == "amd" || key == "qp" || key == "high_resolution_scrolling"))
             {
                 continue;
             }

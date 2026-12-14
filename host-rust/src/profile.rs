@@ -5,6 +5,21 @@ use std::{
     path::Path,
 };
 
+/// Read a bounded regular profile file. Reject Windows reparse points and Unix symlinks.
+pub fn read_private_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let m = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("Invalid private profile file."));
+        }
+    }
+    if !m.is_file() || m.len() > max {
+        return Err(io::Error::other("Invalid private profile file."));
+    }
+    fs::read(path)
+}
 /// Generate a random RFC 4122 version 4 identifier.
 fn uuid() -> io::Result<String> {
     let mut bytes = [0u8; 16];
@@ -24,6 +39,10 @@ fn uuid() -> io::Result<String> {
 
 /// Write and flush a sibling temporary file before replacing the destination.
 pub(crate) fn replace(path: &Path, data: &str) -> io::Result<()> {
+    replace_bytes(path, data.as_bytes())
+}
+/// Atomically replace profile-owned binary data after flushing the temporary file.
+pub fn replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension(uuid()?);
     let mut options = File::options();
     options.create_new(true).write(true);
@@ -34,7 +53,7 @@ pub(crate) fn replace(path: &Path, data: &str) -> io::Result<()> {
     }
     let mut f = options.open(&tmp)?;
     let result = (|| {
-        f.write_all(data.as_bytes())?;
+        f.write_all(data)?;
         f.sync_all()?;
         drop(f);
         fs::rename(&tmp, path)

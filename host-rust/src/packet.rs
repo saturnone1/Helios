@@ -11,8 +11,16 @@ pub struct Counters {
     nonce: u64,
     audio_count: u32,
     dropped: u64,
+    fec: usize,
+    min_fec: usize,
+    parity_sent: u64,
 }
 impl Counters {
+    /// Configure the negotiated session recovery policy. Zero disables parity.
+    pub fn configure_fec(&mut self, percent: u8, min: u8) {
+        self.fec = usize::from(percent);
+        self.min_fec = usize::from(min);
+    }
     /// Advance the stream after a congested datagram so stale media cannot accumulate.
     fn sent(&mut self, result: io::Result<usize>) -> io::Result<()> {
         match result {
@@ -79,40 +87,118 @@ impl Counters {
             .frame
             .checked_add(1)
             .ok_or(io::Error::other("frame counter exhausted"))?;
-        for (index, chunk) in content.chunks(width).enumerate() {
-            let mut pkt = vec![0; 32 + width];
-            pkt[0] = 0x90;
-            pkt[2..4].copy_from_slice(&(self.video as u16).to_be_bytes());
-            pkt[4..8].copy_from_slice(&ts.to_be_bytes());
-            pkt[16..20].copy_from_slice(&(self.video << 8).to_le_bytes());
-            pkt[20..24].copy_from_slice(&self.frame.to_le_bytes());
-            let block = index / 255;
-            let within = index % 255;
-            let shards = (count - block * 255).min(255);
-            pkt[24] =
-                1 | if within == 0 { 4 } else { 0 } | if within + 1 == shards { 2 } else { 0 };
-            pkt[27] = ((block as u8) << 4) | ((((count - 1) / 255) as u8) << 6);
-            pkt[26] = 0x10;
-            pkt[28..32].copy_from_slice(
-                &(((within as u32) << 12) | ((shards as u32) << 22)).to_le_bytes(),
-            );
-            pkt[32..32 + chunk.len()].copy_from_slice(chunk);
-            let mut iv = [0u8; 12];
-            iv[..8].copy_from_slice(&self.nonce.to_le_bytes());
-            iv[11] = b'V';
-            self.nonce = self
-                .nonce
-                .checked_add(1)
-                .ok_or(io::Error::other("nonce exhausted"))?;
-            let mut tag = [0; 16];
-            let cipher = encrypt_aead(Cipher::aes_128_gcm(), key, Some(&iv), &[], &pkt, &mut tag)?;
-            self.sent(send(
-                &[iv.as_slice(), &self.frame.to_le_bytes(), &tag, &cipher].concat(),
-            ))?;
-            self.video = self.video.wrapping_add(1);
+        let mut percent = self.fec;
+        let mut block_size = (25500 / (100 + percent)).min(255 - self.min_fec);
+        if count.div_ceil(block_size) > 4 {
+            percent = 0;
+            block_size = 255;
+        }
+        let block_count = count.div_ceil(block_size);
+        for (block, slice) in content.chunks(width * block_size).enumerate() {
+            let data_count = slice.len().div_ceil(width);
+            let mut parity = (data_count * percent).div_ceil(100);
+            let mut advertised = percent;
+            if percent != 0 && parity < self.min_fec {
+                parity = self.min_fec;
+                advertised = 100 * parity / data_count;
+            }
+            let block_flags = ((block as u8) << 4) | (((block_count - 1) as u8) << 6);
+            let mut packets = Vec::with_capacity(data_count + parity);
+            for (within, chunk) in slice.chunks(width).enumerate() {
+                let mut pkt = vec![0; 32 + width];
+                pkt[16..20]
+                    .copy_from_slice(&(self.video.wrapping_add(within as u32) << 8).to_le_bytes());
+                pkt[20..24].copy_from_slice(&self.frame.to_le_bytes());
+                pkt[24] = 1
+                    | if within == 0 { 4 } else { 0 }
+                    | if within + 1 == data_count { 2 } else { 0 };
+                pkt[26] = 0x10;
+                pkt[27] = block_flags;
+                pkt[32..32 + chunk.len()].copy_from_slice(chunk);
+                packets.push(pkt);
+            }
+            let recovery = recovery_shards(&packets, parity);
+            for (within, mut pkt) in packets.into_iter().chain(recovery).enumerate() {
+                pkt[0] = 0x90;
+                pkt[2..4].copy_from_slice(&(self.video as u16).to_be_bytes());
+                pkt[4..8].copy_from_slice(&ts.to_be_bytes());
+                pkt[20..24].copy_from_slice(&self.frame.to_le_bytes());
+                pkt[27] = block_flags;
+                pkt[28..32].copy_from_slice(
+                    &(((within as u32) << 12)
+                        | ((data_count as u32) << 22)
+                        | ((advertised as u32) << 4))
+                        .to_le_bytes(),
+                );
+                let mut iv = [0u8; 12];
+                iv[..8].copy_from_slice(&self.nonce.to_le_bytes());
+                iv[11] = b'V';
+                self.nonce = self
+                    .nonce
+                    .checked_add(1)
+                    .ok_or(io::Error::other("nonce exhausted"))?;
+                let mut tag = [0; 16];
+                let cipher =
+                    encrypt_aead(Cipher::aes_128_gcm(), key, Some(&iv), &[], &pkt, &mut tag)?;
+                let result =
+                    send(&[iv.as_slice(), &self.frame.to_le_bytes(), &tag, &cipher].concat());
+                let sent = result.is_ok();
+                self.sent(result)?;
+                self.video = self.video.wrapping_add(1);
+                if within >= data_count && sent {
+                    self.parity_sent += 1;
+                    if self.parity_sent == 1 {
+                        super::events::record("Video FEC recovery packet emitted", None);
+                    }
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// Build the Cauchy recovery matrix used by GameStream's nanors encoder over GF(256).
+fn recovery_shards(data: &[Vec<u8>], count: usize) -> Vec<Vec<u8>> {
+    if count == 0 {
+        return Vec::new();
+    }
+    static TABLES: std::sync::LazyLock<(Vec<[u8; 256]>, [u8; 256])> =
+        std::sync::LazyLock::new(|| {
+            let mut mul = vec![[0; 256]; 256];
+            let mut inverse = [0; 256];
+            for a in 1..256 {
+                for (b, product) in mul[a].iter_mut().enumerate().skip(1) {
+                    let mut x = a as u8;
+                    let mut y = b;
+                    let mut value = 0;
+                    while y != 0 {
+                        if y & 1 != 0 {
+                            value ^= x;
+                        }
+                        x = (x << 1) ^ if x & 128 != 0 { 0x1d } else { 0 };
+                        y >>= 1;
+                    }
+                    *product = value;
+                    if value == 1 {
+                        inverse[a] = b as u8;
+                    }
+                }
+            }
+            (mul, inverse)
+        });
+    let (mul, inverse) = &*TABLES;
+    (0..count)
+        .map(|row| {
+            let mut output = vec![0; data[0].len()];
+            for (column, shard) in data.iter().enumerate() {
+                let table = &mul[inverse[(count + column) ^ row] as usize];
+                for (out, byte) in output.iter_mut().zip(shard) {
+                    *out ^= table[*byte as usize];
+                }
+            }
+            output
+        })
+        .collect()
 }
 
 /// Reassemble FFmpeg's loopback RTP sender into one bounded Annex B access unit.
@@ -186,6 +272,23 @@ impl H264 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovery_matches_nanors_and_recovers_an_erased_byte() {
+        // Inverse of 2 is 142 and inverse of 3 is 244 in the reference GF(256) table.
+        assert_eq!(
+            recovery_shards(&[vec![1, 0], vec![0, 1]], 2),
+            [vec![142, 244], vec![244, 142]]
+        );
+        let recovered = recovery_shards(&[vec![7, 9], vec![2, 4]], 1);
+        assert_eq!(
+            recovered[0]
+                .iter()
+                .zip([1, 2])
+                .map(|(p, half)| p ^ half)
+                .collect::<Vec<_>>(),
+            [7, 9]
+        );
+    }
     #[test]
     fn congestion_drops_media_and_advances_crypto_counters() {
         let key = [9; 16];

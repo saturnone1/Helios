@@ -136,6 +136,18 @@ mod windows {
                         ((scale(y, h, rect[3]) << 16) | scale(x, w, rect[2])) as isize,
                     )
                 }
+                Input::Wheel(amount, horizontal) => {
+                    let mut rect = [0; 4];
+                    if unsafe { GetWindowRect(self.window as isize, &mut rect) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let coords = ((rect[1] as u16 as u32) << 16) | (rect[0] as u16 as u32);
+                    (
+                        if horizontal { 0x20e } else { 0x20a },
+                        usize::from(amount as u16) << 16,
+                        coords as isize,
+                    )
+                }
                 Input::Button(1, pressed) => (
                     if pressed { 0x201 } else { 0x202 },
                     usize::from(pressed),
@@ -155,6 +167,8 @@ mod windows {
 pub enum Input {
     Key(u8, bool),
     Button(u8, bool),
+    #[cfg(windows)]
+    Wheel(i16, bool),
     Position(u16, u16, u16, u16),
 }
 
