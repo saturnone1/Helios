@@ -75,6 +75,34 @@ impl Catalog {
         self.text(group, key, label)
     }
 }
+/// Sort names using the Windows user's collation with the legacy base sensitivity.
+pub fn compare_names(left: &str, right: &str) -> std::cmp::Ordering {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{
+            CompareStringEx, NORM_IGNORECASE, NORM_IGNORENONSPACE,
+        };
+        let left: Vec<u16> = left.encode_utf16().collect();
+        let right: Vec<u16> = right.encode_utf16().collect();
+        let result = unsafe {
+            CompareStringEx(
+                std::ptr::null(),
+                NORM_IGNORECASE | NORM_IGNORENONSPACE,
+                left.as_ptr(),
+                left.len() as i32,
+                right.as_ptr(),
+                right.len() as i32,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if result != 0 {
+            return result.cmp(&2);
+        }
+    }
+    left.to_lowercase().cmp(&right.to_lowercase())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

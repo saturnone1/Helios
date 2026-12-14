@@ -519,6 +519,8 @@ impl Admin {
                 status = 400;
                 self.page("Appearance", "/", "<p>Choose a listed theme.</p>", true)
             }
+        } else if path == "/featured" && !post {
+            redirect("/", &mut location)
         } else if path == "/logout" && post {
             self.session = None;
             cookie = Some("__Host-sunshine=".into());
@@ -687,7 +689,7 @@ impl Admin {
                             }
                         }
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            hardware,locale:val("locale").into(),network:crate::network::Network{port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,audio_sink:val("audio_sink").into(),external_audio:f.contains_key("external_audio"),stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            hardware,output_name:val("output_name").into(),fp16_sdr_gamma_encoded:f.contains_key("fp16_sdr_gamma_encoded"),locale:val("locale").into(),network:crate::network::Network{lan_encryption_mode:val("lan_encryption_mode").parse().unwrap_or(u8::MAX),port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,audio_sink:val("audio_sink").into(),external_audio:f.contains_key("external_audio"),stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -854,6 +856,11 @@ impl Admin {
                     "<p>Active application sessions: {}</p>",
                     self.state.lock().unwrap().launches.active_count()
                 );
+                body += &format!(
+                    "<section><h2>Licenses and notices</h2><details><summary>GNU General Public License v3</summary><pre class=legal>{}</pre></details><details><summary>Third-party notices</summary><pre class=legal>{}</pre></details></section>",
+                    esc(include_str!("../../LICENSE")),
+                    esc(include_str!("../../NOTICE"))
+                );
                 "Home"
             }
             "/pin" => {
@@ -975,20 +982,55 @@ impl Admin {
             "/apps" => {
                 let st = self.state.lock().unwrap();
                 let catalog = &st.launches.catalog;
-                let query = val("q").to_lowercase();
+                let query = val("q").trim().to_lowercase();
+                let sort = match val("sort") {
+                    "asc" => "asc",
+                    "desc" => "desc",
+                    _ => "default",
+                };
                 let search_label =
                     esc(self
                         .locale
                         .text("apps", "search_placeholder", "Search applications"));
+                let sort_label = esc(self.locale.text("apps", "sort_by_name", "Sort by name"));
                 body += &format!(
-                    "<form method=get><label>{search_label}<input type=search name=q value='{}'></label><button>Search</button></form>",
+                    "<form method=get><label>{search_label}<input type=search name=q value='{}'></label><label>{sort_label}<select name=sort>",
                     esc(val("q"))
                 );
-                if !catalog
+                for (id, key, fallback) in [
+                    ("default", "sort_default", "Catalog order"),
+                    ("asc", "sort_ascending", "Ascending"),
+                    ("desc", "sort_descending", "Descending"),
+                ] {
+                    let label = esc(self.locale.text("apps", key, fallback));
+                    let selected = if id == sort { "selected" } else { "" };
+                    body += &format!("<option value='{id}' {selected}>{label}</option>");
+                }
+                body += "</select></label><button>Search</button></form>";
+                if !query.is_empty() {
+                    body += &format!("<a href='/apps?sort={sort}'>Clear search</a>");
+                }
+                let mut matches: Vec<_> = catalog
                     .entries
-                    .values()
-                    .any(|app| app.name.to_lowercase().contains(&query))
-                {
+                    .iter()
+                    .filter(|(_, app)| app.name.to_lowercase().contains(&query))
+                    .collect();
+                if sort != "default" {
+                    matches.sort_by(|(_, a), (_, b)| {
+                        let order = crate::locale::compare_names(&a.name, &b.name);
+                        if sort == "desc" {
+                            order.reverse()
+                        } else {
+                            order
+                        }
+                    });
+                }
+                body += &format!(
+                    "<p>{} of {} applications</p>",
+                    matches.len(),
+                    catalog.entries.len()
+                );
+                if matches.is_empty() {
                     body += "<p>No matching applications.</p>";
                 }
                 let add = esc(self.locale.text("apps", "add_new", "Add application"));
@@ -1002,10 +1044,7 @@ impl Admin {
                         &self.locale,
                     )
                 };
-                for (id, app) in &catalog.entries {
-                    if !app.name.to_lowercase().contains(&query) {
-                        continue;
-                    }
+                for (id, app) in matches {
                     let choices = catalog
                         .entries
                         .iter()
@@ -1075,6 +1114,7 @@ impl Admin {
                         "Restore previous application list",
                     );
                 }
+                body += "<details><summary>Application environment variables</summary><p>Programs, companion commands, preparation and cleanup receive the application ID and name in <code>SUNSHINE_APP_ID</code> and <code>SUNSHINE_APP_NAME</code>. Requested stream values use the <code>SUNSHINE_CLIENT_</code> prefix with WIDTH, HEIGHT, FPS, HDR, GCMAP, HOST_AUDIO, ENABLE_SOPS and AUDIO_CONFIGURATION.</p></details>";
                 body += "<details><summary>Unavailable application options</summary><p>The legacy cover search in this build returns no online results. Elevating applications requires a separate privilege boundary.</p></details>";
                 "Applications"
             }
@@ -1099,6 +1139,11 @@ impl Admin {
                             "credentials_file",
                         ),
                         ("port", "Streaming base port", "port"),
+                        (
+                            "lan_encryption_mode",
+                            "Loopback media encryption",
+                            "lan_encryption_mode",
+                        ),
                         ("bind_address", "Streaming bind address", "bind_address"),
                         (
                             "address_family",
@@ -1151,6 +1196,12 @@ impl Admin {
                                 "minimum_fps_target",
                             ),
                             ("adapter_name", "Graphics adapter", "adapter_name"),
+                            ("output_name", "Owned window display", "output_name"),
+                            (
+                                "fp16_sdr_gamma_encoded",
+                                "FP16 SDR gamma encoding",
+                                "fp16_sdr_gamma_encoded",
+                            ),
                             ("audio_sink", "Audio sink", "audio_sink"),
                             ("external_audio", "External audio", "audio_sink"),
                             (
@@ -1300,6 +1351,20 @@ impl Admin {
                         ))
                         .collect::<String>()
                 );
+                general += "<label>Loopback media encryption<select id=lan_encryption_mode name=lan_encryption_mode>";
+                for (value, label) in [
+                    (2, "Require encrypted audio and video"),
+                    (1, "Allow the client to choose"),
+                    (0, "Disable video encryption"),
+                ] {
+                    let selected = if saved.current.network.lan_encryption_mode == value {
+                        "selected"
+                    } else {
+                        ""
+                    };
+                    general += &format!("<option value='{value}' {selected}>{label}</option>");
+                }
+                general += "</select></label><p>Applies to paired loopback streaming. Session setup and input controls always require encryption.</p>";
                 general += "<h2>Software video formats</h2><p>Software and AMD AMF can provide 8-bit 4:2:0 HEVC and AV1. Restart tests each selected format. Diagnostics shows which formats the host advertises.</p>";
                 for (key, label, value) in [
                     ("hevc_mode", "HEVC support", saved.current.hevc_mode),
@@ -1379,6 +1444,40 @@ impl Admin {
                     general += &format!(
                         "</select></label><label>Minimum owned-window frame rate (fps)<input type=number min=0 max=60 step=any id=minimum_fps_target name=minimum_fps_target value={}></label><p>Zero uses capture timing. A positive value repeats the last complete window frame during pauses, up to the client frame rate.</p>",
                         saved.current.minimum_fps_target
+                    );
+                    general += "<label>Owned window display<select id=output_name name=output_name><option value=''>Any display</option>";
+                    let outputs = crate::outputs::active().unwrap_or_default();
+                    if !saved.current.output_name.is_empty()
+                        && !outputs
+                            .iter()
+                            .any(|o| o.id.eq_ignore_ascii_case(&saved.current.output_name))
+                    {
+                        general += &format!(
+                            "<option selected value='{}'>{} (unavailable)</option>",
+                            esc(&saved.current.output_name),
+                            esc(&saved.current.output_name)
+                        );
+                    }
+                    for output in outputs {
+                        let selected = if output.id.eq_ignore_ascii_case(&saved.current.output_name)
+                        {
+                            "selected"
+                        } else {
+                            ""
+                        };
+                        general += &format!(
+                            "<option {selected} value='{}'>{}</option>",
+                            esc(&output.id),
+                            esc(&output.name)
+                        );
+                    }
+                    general += &format!(
+                        "</select></label><p>Restricts capture to application windows on the selected Windows display.</p><label><input type=checkbox id=fp16_sdr_gamma_encoded name=fp16_sdr_gamma_encoded {}> Treat FP16 SDR samples as gamma encoded</label><p>Requires an SDR display and Windows.Graphics.Capture. The default uses the 8-bit SDR capture path.</p>",
+                        if saved.current.fp16_sdr_gamma_encoded {
+                            "checked"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 if cfg!(windows) {

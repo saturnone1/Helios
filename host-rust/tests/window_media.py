@@ -32,6 +32,16 @@ def target(root):
     canvas.pack()
     bar = canvas.create_rectangle(0, 0, 40, 180, fill="orange")
 
+    ramp = (root / "sdr-ramp").exists()
+    if ramp:
+        for index, shade in enumerate((32, 80, 144, 208)):
+            color = f"#{shade:02x}{shade:02x}{shade:02x}"
+            canvas.create_rectangle(index * 80, 0, (index + 1) * 80, 180, fill=color, outline="")
+    if os.getenv("SUNSHINE_APP_ID"):
+        import json
+        keys = ("APP_ID", "APP_NAME", "CLIENT_WIDTH", "CLIENT_HEIGHT", "CLIENT_FPS", "CLIENT_HDR", "CLIENT_GCMAP", "CLIENT_HOST_AUDIO", "CLIENT_ENABLE_SOPS", "CLIENT_AUDIO_CONFIGURATION")
+        (root / "launch-env.json").write_text(json.dumps({k: os.getenv("SUNSHINE_" + k) for k in keys}))
+
     def animate(frame):
         canvas.coords(bar, (frame * 7) % 280, 0, (frame * 7) % 280 + 40, 180)
         gui.after(30, animate, frame + 1)
@@ -69,6 +79,15 @@ def target(root):
     from ctypes import wintypes
 
     ui = ctypes.windll.user32
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("bounds", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD), ("device", wintypes.WCHAR * 32)]
+    ui.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    ui.MonitorFromWindow.restype = wintypes.HANDLE
+    ui.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+    info = MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    if ui.GetMonitorInfoW(ui.MonitorFromWindow(hwnd, 0), ctypes.byref(info)):
+        (root / "fixture-output.txt").write_text(info.device)
     proc_type = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
     )

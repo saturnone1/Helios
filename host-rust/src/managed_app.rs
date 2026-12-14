@@ -39,6 +39,13 @@ impl Managed {
             if let Some(d) = cmd.get_current_dir() {
                 gate.current_dir(d);
             }
+            for (key, value) in cmd.get_envs() {
+                if let Some(v) = value {
+                    gate.env(key, v);
+                } else {
+                    gate.env_remove(key);
+                }
+            }
             gate.arg("--owned-application")
                 .arg(program)
                 .stdin(Stdio::piped());

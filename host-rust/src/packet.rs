@@ -10,12 +10,22 @@ pub struct Counters {
     frame: u32,
     nonce: u64,
     audio_count: u32,
+    plain_audio: bool,
+    plain_video: bool,
     dropped: u64,
     fec: usize,
     min_fec: usize,
     parity_sent: u64,
 }
 impl Counters {
+    /// Choose the RTP wire format only after the host has accepted the media flags.
+    pub fn with_encryption(flags: u8) -> Self {
+        Self {
+            plain_audio: flags & 4 == 0,
+            plain_video: flags & 2 == 0,
+            ..Self::default()
+        }
+    }
     /// Configure the negotiated session recovery policy. Zero disables parity.
     pub fn configure_fec(&mut self, percent: u8, min: u8) {
         self.fec = usize::from(percent);
@@ -42,21 +52,25 @@ impl Counters {
         duration_ms: u32,
         payload: &[u8],
     ) -> io::Result<()> {
-        if self.audio_count >= 65536 {
+        if !self.plain_audio && self.audio_count >= 65536 {
             return Err(io::Error::other("audio key exhausted"));
         }
         let mut iv = [0; 16];
         iv[..4].copy_from_slice(&keyid.wrapping_add(self.audio as u32).to_be_bytes());
-        let data = encrypt(Cipher::aes_128_cbc(), key, Some(&iv), payload)?;
+
         let mut pkt = vec![0; 12];
         pkt[0] = 0x80;
         pkt[1] = 97;
         pkt[2..4].copy_from_slice(&self.audio.to_be_bytes());
-        pkt[4..8].copy_from_slice(&(self.audio_count * duration_ms).to_be_bytes());
-        pkt.extend(data);
+        pkt[4..8].copy_from_slice(&(self.audio_count.wrapping_mul(duration_ms)).to_be_bytes());
+        if self.plain_audio {
+            pkt.extend_from_slice(payload);
+        } else {
+            pkt.extend(encrypt(Cipher::aes_128_cbc(), key, Some(&iv), payload)?);
+        }
         self.sent(send(&pkt))?;
         self.audio = self.audio.wrapping_add(1);
-        self.audio_count += 1;
+        self.audio_count = self.audio_count.wrapping_add(1);
         Ok(())
     }
     /// Fragment one Annex B access unit using the negotiated packet size and encrypt each shard.
@@ -130,18 +144,21 @@ impl Counters {
                         | ((advertised as u32) << 4))
                         .to_le_bytes(),
                 );
-                let mut iv = [0u8; 12];
-                iv[..8].copy_from_slice(&self.nonce.to_le_bytes());
-                iv[11] = b'V';
-                self.nonce = self
-                    .nonce
-                    .checked_add(1)
-                    .ok_or(io::Error::other("nonce exhausted"))?;
-                let mut tag = [0; 16];
-                let cipher =
-                    encrypt_aead(Cipher::aes_128_gcm(), key, Some(&iv), &[], &pkt, &mut tag)?;
-                let result =
-                    send(&[iv.as_slice(), &self.frame.to_le_bytes(), &tag, &cipher].concat());
+                let result = if self.plain_video {
+                    send(&pkt)
+                } else {
+                    let mut iv = [0u8; 12];
+                    iv[..8].copy_from_slice(&self.nonce.to_le_bytes());
+                    iv[11] = b'V';
+                    self.nonce = self
+                        .nonce
+                        .checked_add(1)
+                        .ok_or(io::Error::other("nonce exhausted"))?;
+                    let mut tag = [0; 16];
+                    let cipher =
+                        encrypt_aead(Cipher::aes_128_gcm(), key, Some(&iv), &[], &pkt, &mut tag)?;
+                    send(&[iv.as_slice(), &self.frame.to_le_bytes(), &tag, &cipher].concat())
+                };
                 let sent = result.is_ok();
                 self.sent(result)?;
                 self.video = self.video.wrapping_add(1);

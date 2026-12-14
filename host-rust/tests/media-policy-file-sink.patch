@@ -1,0 +1,86 @@
+--- a/native-client/src/media.rs
++++ b/native-client/src/media.rs
+@@ -215,6 +215,10 @@
+             .input_ready
+             .store(true, std::sync::atomic::Ordering::Release);
+     }
++    let flags = std::env::var("SUN105_MEDIA_FLAGS")
++        .ok()
++        .and_then(|s| s.parse::<u8>().ok())
++        .unwrap_or(7);
+     while match sink {
+         Sink::Files(_) => start.elapsed() < Duration::from_secs(5),
+         Sink::Live(s) => !s.stop.load(std::sync::atomic::Ordering::Acquire),
+@@ -267,14 +270,18 @@
+             idle = false;
+             let bytes = &packet[..n];
+             if kind == 1 && n > 32 {
+-                let data = decrypt_aead(
+-                    Cipher::aes_128_gcm(),
+-                    key,
+-                    Some(&bytes[..12]),
+-                    b"",
+-                    &bytes[32..],
+-                    &bytes[16..32],
+-                )?;
++                let data = if flags & 2 == 0 {
++                    bytes.to_vec()
++                } else {
++                    decrypt_aead(
++                        Cipher::aes_128_gcm(),
++                        key,
++                        Some(&bytes[..12]),
++                        b"",
++                        &bytes[32..],
++                        &bytes[16..32],
++                    )?
++                };
+                 let writer: &mut dyn Write = if let Some((h264, _)) = &mut files {
+                     h264
+                 } else {
+@@ -288,7 +295,11 @@
+                 let seq = u16::from_be_bytes(bytes[2..4].try_into()?);
+                 let mut iv = [0; 16];
+                 iv[..4].copy_from_slice(&key_id.wrapping_add(seq as u32).to_be_bytes());
+-                let data = decrypt(Cipher::aes_128_cbc(), key, Some(&iv), &bytes[12..])?;
++                let data = if flags & 4 == 0 {
++                    bytes[12..].to_vec()
++                } else {
++                    decrypt(Cipher::aes_128_cbc(), key, Some(&iv), &bytes[12..])?
++                };
+                 let decoded = unsafe {
+                     opus_multistream_decode(
+                         decoder.0,
+--- a/native-client/src/rtsp.rs
++++ b/native-client/src/rtsp.rs
+@@ -189,8 +189,28 @@
+         let v = connect(&video)?;
+         let announce = match &dir {
+             crate::media::Sink::Live(surface) => surface.settings.announce_for(format),
+-            _ => crate::stream_settings::StreamSettings::default().announce(),
+-        };
++            _ => crate::stream_settings::StreamSettings::default().announce_for(
++                std::env::var("SUN105_FILE_CODEC")
++                    .ok()
++                    .and_then(|v| v.parse::<u8>().ok())
++                    .unwrap_or(0),
++            ),
++        };
++        let flags = std::env::var("SUN105_MEDIA_FLAGS").unwrap_or_else(|_| "7".into());
++        let announce = announce.replace(
++            "x-ss-general.encryptionEnabled:7",
++            &format!("x-ss-general.encryptionEnabled:{flags}"),
++        );
++        if let Ok(policy) = std::env::var("SUN105_MEDIA_POLICY") {
++            let (supported, requested) = policy.split_once(',').ok_or("fixture policy")?;
++            let advertised = |field, value| {
++                let expected = format!("a=x-ss-general.encryption{field}:{value}");
++                sdp.lines().any(|line| line == expected)
++            };
++            if !advertised("Supported", supported) || !advertised("Requested", requested) {
++                return Err("unexpected advertised media policy".into());
++            }
++        }
+         let headers = format!(
+             "Content-Type: application/sdp\r\nContent-Length: {}\r\n",
+             announce.len()

@@ -167,6 +167,24 @@ async function verifyCadence(exe) {
     console.log(
       "PASS cold-start conflict, authenticated management-only recovery and discovery"
     );
+    await page.goto(address + "/featured");
+    assert.equal(new URL(page.url()).pathname, "/");
+    for (const [title, file] of [
+      ["GNU General Public License v3", "LICENSE"],
+      ["Third-party notices", "NOTICE"],
+    ]) {
+      const details = page
+        .locator("details")
+        .filter({ has: page.getByText(title, { exact: true }) });
+      await details.locator("summary").click();
+      assert.equal(
+        (await details.locator("pre").innerText()).trim(),
+        (await fs.readFile(path.join(__dirname, "../..", file), "utf8"))
+          .replaceAll("\r\n", "\n")
+          .trim()
+      );
+      await details.locator("summary").click();
+    }
     const post = async (p, url, fields) => {
       const tab = await p.context().newPage();
       await tab.goto(address);
@@ -507,7 +525,7 @@ async function verifyCadence(exe) {
       JSON.stringify([
         process.execPath,
         "-e",
-        "require('node:fs').appendFileSync(process.argv[1],process.argv[2])",
+        "require('node:fs').appendFileSync(process.argv[1],process.argv[2]);require('node:fs').writeFileSync(process.argv[1]+'.'+process.argv[2],process.env.SUNSHINE_APP_ID+' '+process.env.SUNSHINE_APP_NAME)",
         trace,
         label,
       ]);
@@ -705,7 +723,7 @@ async function verifyCadence(exe) {
         JSON.stringify([
           process.execPath,
           "-e",
-          "require('node:fs').writeFileSync(process.argv[1],'started')",
+          "require('node:fs').writeFileSync(process.argv[1],'started');require('node:fs').writeFileSync(process.argv[1]+'.env',process.env.SUNSHINE_APP_ID+' '+process.env.SUNSHINE_APP_NAME)",
           path.join(root, "companion.txt"),
         ])
       );
@@ -721,6 +739,28 @@ async function verifyCadence(exe) {
       .fill([step("a"), step("b")].join("\n"));
     await page.getByRole("button", { name: "Save application" }).click();
     await page.getByRole("heading", { name: "Browser fixture" }).waitFor();
+    const searchSort = page
+      .locator("form")
+      .filter({ has: page.locator("select[name=sort]") });
+    const ordered = () =>
+      page.locator("section.device h2, section h2").allTextContents();
+    for (const [sort, first] of [
+      ["asc", "Browser fixture"],
+      ["desc", "Desktop"],
+      ["default", "Desktop"],
+    ]) {
+      await searchSort.locator("select").selectOption(sort);
+      await searchSort.locator("button").click();
+      assert.equal((await ordered())[0], first);
+    }
+    await searchSort.locator("[name=q]").fill("  bRoWsEr  ");
+    await searchSort.locator("button").click();
+    assert.equal(
+      await page.getByRole("heading", { name: "Desktop", exact: true }).count(),
+      0
+    );
+    await page.getByText("Clear search").click();
+    await page.getByRole("heading", { name: "Desktop", exact: true }).waitFor();
     const uploadRow = page
       .locator("section")
       .filter({ has: page.getByRole("heading", { name: "Browser fixture" }) });
@@ -798,9 +838,9 @@ async function verifyCadence(exe) {
           windowsHide: true,
           stdio: ["pipe", "pipe", "ignore"],
         });
-      async function enroll(directory) {
+      async function enroll(directory, endpoint = target) {
         const pin = String(randomInt(10000)).padStart(4, "0");
-        const enrollment = client(["--pair", target, directory]);
+        const enrollment = client(["--pair", endpoint, directory]);
         const paired = new Promise((ok) => enrollment.once("exit", ok));
         enrollment.stdin.end(pin);
         for (let i = 0; i < 40; i++) {
@@ -945,6 +985,26 @@ async function verifyCadence(exe) {
         await editRow.getByLabel("Exclude global preparation commands").check();
         await editRow.getByRole("button", { name: "Save application" }).click();
         const silent = path.join(root, "silent");
+        for (const file of [
+          trace + ".G",
+          trace + ".A",
+          trace + ".b",
+          trace + ".g",
+          path.join(root, "companion.txt.env"),
+        ]) {
+          assert.equal(await fs.readFile(file, "utf8"), "2 Browser fixture");
+        }
+        const metadata = JSON.parse(
+          await fs.readFile(path.join(root, "launch-env.json"), "utf8")
+        );
+        assert.equal(metadata.APP_ID, "2");
+        assert.equal(metadata.APP_NAME, "Browser fixture");
+        assert(
+          Number(metadata.CLIENT_WIDTH) > 0 &&
+            Number(metadata.CLIENT_HEIGHT) > 0 &&
+            Number(metadata.CLIENT_FPS) > 0
+        );
+        assert.equal(metadata.CLIENT_AUDIO_CONFIGURATION, "2.0");
         const videoOnly = client(["--capture-app", target, peer, "2", silent]);
         videoOnly.stdout.resume();
         // The reference client's file mode requires both tracks for a zero exit.
@@ -1090,8 +1150,8 @@ async function verifyCadence(exe) {
           "PASS negotiated HEVC and AV1 through paired capture, decoded both, restored H.264 advertisement"
         );
       }
-      async function canList(directory = peer) {
-        const proc = client(["--applist", target, directory]);
+      async function canList(directory = peer, endpoint = target) {
+        const proc = client(["--applist", endpoint, directory]);
         proc.stdout.resume();
         return (await new Promise((ok) => proc.once("exit", ok))) === 0;
       }
@@ -1161,6 +1221,16 @@ async function verifyCadence(exe) {
           "PASS explicit unavailable WASAPI endpoint prevented capture, rollback restored the default route"
         );
       }
+      if (process.env.SUNSHINE_TEST_MEDIA_POLICY_CLIENT) {
+        await require("./media-policy.cjs")({
+          page,
+          address,
+          root,
+          target,
+          peer,
+          restart,
+        });
+      }
       const stateData = JSON.parse(
         await fs.readFile(path.join(root, "current.devices.json"), "utf8")
       );
@@ -1214,15 +1284,25 @@ async function verifyCadence(exe) {
       removed.stdout.resume();
       assert.notEqual(await new Promise((ok) => removed.once("exit", ok)), 0);
       const finalPeer = path.join(root, "single-removal");
-      await enroll(finalPeer);
-      assert(await canList(finalPeer));
+      const ipv6 = "[::1]:" + alternateBase;
+      await enroll(finalPeer, ipv6);
+      assert(await canList(finalPeer, ipv6));
+      if (process.env.SUNSHINE_TEST_MEDIA_POLICY_CLIENT) {
+        const dest = path.join(root, "paired-ipv6");
+        const stream = client(["--capture-app", ipv6, finalPeer, "2", dest]);
+        stream.stdout.resume();
+        assert.equal(await new Promise((ok) => stream.once("exit", ok)), 0);
+        assert((await fs.stat(path.join(dest, "video.h264"))).size > 0);
+        assert((await fs.stat(path.join(dest, "audio.s16le"))).size > 0);
+        console.log("PASS paired IPv6 loopback capture and application list");
+      }
       await page.goto(address + "/clients");
       console.log(
         "PASS stale bulk removal preserves two devices and current confirmation revokes both"
       );
       await page.getByText("Unpair device", { exact: true }).click();
       await page.getByRole("button", { name: "Confirm unpair device" }).click();
-      assert.equal(await canList(finalPeer), false);
+      assert.equal(await canList(finalPeer, ipv6), false);
     }
     await page.goto(address + "/apps");
     const row = page

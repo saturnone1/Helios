@@ -35,10 +35,16 @@ struct Format {
     min_fec: u8,
     codec: crate::codec::Codec,
     slow_hevc: bool,
+    encryption: u8,
 }
 
 impl Format {
-    fn parse(body: &str, fec_enabled: bool, codecs: crate::codec::Support) -> Option<Self> {
+    fn parse(
+        body: &str,
+        fec_enabled: bool,
+        codecs: crate::codec::Support,
+        policy: MediaPolicy,
+    ) -> Option<Self> {
         let value = |name: &str| {
             body.lines()
                 .filter_map(|s| s.trim_end().strip_prefix("a=")?.split_once(':'))
@@ -59,9 +65,10 @@ impl Format {
             attr("x-nv-vqos[0].bw.maximumBitrateKbps")
         );
         let audio_ms = attr("x-nv-aqos.packetDuration")?;
+        let encryption = u8::try_from(attr("x-ss-general.encryptionEnabled")?).ok()?;
         if attr("x-nv-audio.surround.numChannels") != Some(2)
             || !matches!(audio_ms, 5 | 10)
-            || attr("x-ss-general.encryptionEnabled") != Some(7)
+            || !policy.accepts(encryption)
             || attr("x-nv-general.useReliableUdp") != Some(13)
         {
             return None;
@@ -89,6 +96,7 @@ impl Format {
         }
         Some(Self {
             slow_hevc: codecs.slow_hevc,
+            encryption,
             codec: codecs.negotiate(optional("x-nv-vqos[0].bitStreamFormat")?)?,
             width: w as u16,
             height: h as u16,
@@ -106,6 +114,43 @@ impl Format {
                 0
             },
         })
+    }
+}
+/// Legacy DESCRIBE flags for control (1), video (2) and audio (4).
+#[derive(Clone, Copy)]
+struct MediaPolicy {
+    supported: u8,
+    requested: u8,
+}
+impl MediaPolicy {
+    fn for_peer(mode: u8, peer: IpAddr) -> Self {
+        let (supported, requested) = match (peer.is_loopback(), mode) {
+            (true, 0) => (5, 1),
+            (true, 1) => (7, 1),
+            _ => (7, 7),
+        };
+        Self {
+            supported,
+            requested,
+        }
+    }
+    fn accepts(self, flags: u8) -> bool {
+        flags & !self.supported == 0 && flags & self.requested == self.requested
+    }
+}
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn description_and_announce_agree_for_every_media_combination() {
+        for (mode, valid) in [(0, &[1, 5][..]), (1, &[1, 3, 5, 7][..]), (2, &[7][..])] {
+            let policy = MediaPolicy::for_peer(mode, "::1".parse().unwrap());
+            for value in 0..=15 {
+                assert_eq!(policy.accepts(value), valid.contains(&value));
+            }
+            let remote = MediaPolicy::for_peer(mode, "192.0.2.1".parse().unwrap());
+            assert_eq!((remote.supported, remote.requested), (7, 7));
+        }
     }
 }
 /// Each handshake gets independent media sockets, control connect data and an opaque RTSP session.
@@ -145,6 +190,14 @@ impl Streams {
             stop: Default::default(),
         })
     }
+    /// Advertise the same session policy that is checked during ANNOUNCE.
+    pub fn encryption_description(&self) -> String {
+        let policy = MediaPolicy::for_peer(self.media.network.lan_encryption_mode, self.peer_ip);
+        format!(
+            "a=x-ss-general.encryptionSupported:{}\r\na=x-ss-general.encryptionRequested:{}\r\n",
+            policy.supported, policy.requested
+        )
+    }
     /// Return real bound ports and authentication data within the encrypted RTSP response.
     pub fn setup(&mut self, target: &str, session: Option<&str>) -> io::Result<String> {
         let stream = target
@@ -177,7 +230,13 @@ impl Streams {
             return Err(invalid());
         }
         self.format = Some(
-            Format::parse(body, self.media.fec_percentage != 0, self.codecs).ok_or_else(invalid)?,
+            Format::parse(
+                body,
+                self.media.fec_percentage != 0,
+                self.codecs,
+                MediaPolicy::for_peer(self.media.network.lan_encryption_mode, self.peer_ip),
+            )
+            .ok_or_else(invalid)?,
         );
         Ok(())
     }
@@ -358,7 +417,7 @@ fn producers(
             .map(|s| s.parse::<u32>().map_err(|_| invalid()))
             .transpose()?;
         let guarded = monitor.is_some() && env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some();
-        let graph = capture_graph(
+        let mut graph = capture_graph(
             &media.capture,
             target.window,
             monitor,
@@ -367,6 +426,27 @@ fn producers(
             format.height,
             format.fps,
         )?;
+        if !media.output_name.is_empty() || media.fp16_sdr_gamma_encoded {
+            if monitor.is_some() {
+                return Err(io::Error::other(
+                    "Output-specific preferences require an owned window.",
+                ));
+            }
+            crate::outputs::check(
+                target.window,
+                &media.output_name,
+                media.fp16_sdr_gamma_encoded,
+            )?;
+            if media.fp16_sdr_gamma_encoded {
+                // Preserve component values through the FP16 download, with no linear-to-sRGB transform.
+                graph = graph
+                    .strip_suffix(",hwdownload,format=bgra")
+                    .ok_or_else(invalid)?
+                    .to_owned()
+                    + ":output_fmt=rgbaf16,hwdownload,format=rgbaf16le,format=bgra";
+                super::events::record("WGC FP16 SDR gamma-encoded capture", None);
+            }
+        }
         super::events::record(
             if media.capture == "ddx" {
                 "Desktop Duplication pattern monitor capture"
@@ -803,14 +883,27 @@ impl Runtime {
         let mut repeat = Repeat::default();
         #[cfg(windows)]
         let mut wheel = Wheel::default();
-        let mut counters = Counters::default();
+        let mut counters = Counters::with_encryption(self.format.encryption);
         counters.configure_fec(self.media.fec_percentage, self.format.min_fec);
         let mut frame = VideoFrame::new(self.format.codec);
         let mut buf = [0u8; 2048];
         let mut last = [Instant::now(); 2];
         let mut connected = false;
         let mut last_ping = [Instant::now(); 2];
+        #[cfg(windows)]
+        let mut checked_output = Instant::now();
         while !stop.load(Ordering::Acquire) {
+            #[cfg(windows)]
+            if (!self.media.output_name.is_empty() || self.media.fp16_sdr_gamma_encoded)
+                && checked_output.elapsed() >= Duration::from_secs(1)
+            {
+                crate::outputs::check(
+                    self.target.window,
+                    &self.media.output_name,
+                    self.media.fp16_sdr_gamma_encoded,
+                )?;
+                checked_output = Instant::now();
+            }
             #[cfg(windows)]
             if let Some(held) = &mut self.monitor_input
                 && !self.target.focused()

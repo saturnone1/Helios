@@ -73,12 +73,18 @@ pub fn rows(steps: &[Step], undo: bool) -> String {
         .join("\n")
 }
 /// Run a command without shell interpretation and enforce a shared deadline for its phase.
-fn run(args: &[String], cwd: &str, end: Instant) -> io::Result<()> {
+fn run(
+    args: &[String],
+    cwd: &str,
+    end: Instant,
+    env: &crate::launch::LaunchEnvironment,
+) -> io::Result<()> {
     if args.is_empty() {
         return Ok(());
     }
     let mut cmd = Command::new(&args[0]);
-    cmd.args(&args[1..])
+    cmd.envs(env)
+        .args(&args[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -110,16 +116,22 @@ fn run(args: &[String], cwd: &str, end: Instant) -> io::Result<()> {
 pub struct Prepared {
     undo: Vec<Vec<String>>,
     cwd: String,
+    env: crate::launch::LaunchEnvironment,
 }
 impl Prepared {
-    pub fn start(steps: &[Step], cwd: &str) -> io::Result<Self> {
+    pub fn start(
+        steps: &[Step],
+        cwd: &str,
+        env: &crate::launch::LaunchEnvironment,
+    ) -> io::Result<Self> {
         let mut prepared = Self {
+            env: env.clone(),
             undo: vec![],
             cwd: cwd.into(),
         };
         let end = Instant::now() + Duration::from_secs(5);
         for step in steps {
-            run(&step.prepare, cwd, end)?;
+            run(&step.prepare, cwd, end, env)?;
             prepared.undo.push(step.undo.clone());
         }
         Ok(prepared)
@@ -129,7 +141,7 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         let end = Instant::now() + Duration::from_secs(5);
         for undo in self.undo.iter().rev() {
-            if run(undo, &self.cwd, end).is_err() {
+            if run(undo, &self.cwd, end, &self.env).is_err() {
                 super::events::record_at(4, "Application cleanup failed", None);
             }
         }
@@ -164,6 +176,6 @@ mod tests {
         };
         let mut mixed = steps;
         mixed.push(failure);
-        assert!(Prepared::start(&mixed, "").is_err());
+        assert!(Prepared::start(&mixed, "", &Default::default()).is_err());
     }
 }

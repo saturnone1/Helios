@@ -77,6 +77,10 @@ pub struct Media {
     pub av1_mode: u8,
     /// Optional exact DXGI hardware adapter description for Windows.Graphics.Capture.
     pub adapter_name: String,
+    /// Optional current Windows output name for owned-window capture.
+    pub output_name: String,
+    /// Read FP16 samples on an SDR screen as already gamma encoded.
+    pub fp16_sdr_gamma_encoded: bool,
     /// Windows owned-window capture or explicitly isolated monitor acquisition.
     pub capture: String,
     /// Minimum requested cadence for WGC window capture (0 preserves the capture clock).
@@ -201,6 +205,8 @@ impl Default for Media {
             hevc_mode: 1,
             av1_mode: 1,
             adapter_name: String::new(),
+            output_name: String::new(),
+            fp16_sdr_gamma_encoded: false,
             capture: "auto".into(),
             minimum_fps_target: 0.,
             preset: "ultrafast".into(),
@@ -271,6 +277,15 @@ impl Saved {
         #[cfg(windows)]
         if !next.adapter_name.is_empty() && next.adapter_name != saved.current.adapter_name {
             adapter_index(&next.adapter_name)?;
+        }
+        #[cfg(windows)]
+        if !next.output_name.is_empty()
+            && next.output_name != saved.current.output_name
+            && !crate::outputs::active()?
+                .iter()
+                .any(|o| o.id.eq_ignore_ascii_case(&next.output_name))
+        {
+            return Err(io::Error::other("Selected capture output is unavailable."));
         }
         if next.credentials_file != saved.current.credentials_file {
             crate::admin::account_record(&dir.join(&next.credentials_file))?;
@@ -357,6 +372,13 @@ impl Media {
             && self.hardware.valid()
             && (self.capture == "auto"
                 || cfg!(windows) && matches!(self.capture.as_str(), "wgc" | "ddx"))
+            && (self.output_name.is_empty()
+                || cfg!(windows)
+                    && self.output_name.len() <= 64
+                    && !self.output_name.chars().any(char::is_control))
+            && (!self.fp16_sdr_gamma_encoded || cfg!(windows))
+            && (self.capture != "ddx"
+                || self.output_name.is_empty() && !self.fp16_sdr_gamma_encoded)
             && self.adapter_name.len() <= 256
             && !self.adapter_name.chars().any(char::is_control)
             && self.key_repeat_delay <= 60000

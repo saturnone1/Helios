@@ -7,6 +7,56 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Fixed per-launch metadata shared by the app, companions, preparation and cleanup.
+pub type LaunchEnvironment = std::collections::BTreeMap<&'static str, String>;
+
+/// Populate only documented scalar fields from the authenticated launch request.
+pub fn client_environment(args: &std::collections::BTreeMap<&str, &str>) -> LaunchEnvironment {
+    let mut env = LaunchEnvironment::new();
+    let number = |key: &str, default: u32| {
+        args.get(key)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(default)
+    };
+    let dims = args
+        .get("mode")
+        .and_then(|mode| {
+            let mut parts = mode.split('x');
+            let result = [
+                parts.next()?.parse::<u32>().ok()?,
+                parts.next()?.parse().ok()?,
+                parts.next()?.parse().ok()?,
+            ];
+            parts.next().is_none().then_some(result)
+        })
+        .unwrap_or([0; 3]);
+    for (key, value) in [
+        "SUNSHINE_CLIENT_WIDTH",
+        "SUNSHINE_CLIENT_HEIGHT",
+        "SUNSHINE_CLIENT_FPS",
+    ]
+    .into_iter()
+    .zip(dims)
+    {
+        env.insert(key, value.to_string());
+    }
+    for (key, wire) in [
+        ("SUNSHINE_CLIENT_HDR", "hdrMode"),
+        ("SUNSHINE_CLIENT_ENABLE_SOPS", "sops"),
+        ("SUNSHINE_CLIENT_HOST_AUDIO", "localAudioPlayMode"),
+    ] {
+        env.insert(key, (number(wire, 0) != 0).to_string());
+    }
+    env.insert("SUNSHINE_CLIENT_GCMAP", number("gcmap", 0).to_string());
+    let layout = match number("surroundAudioInfo", 196610) & 0xffff {
+        2 => "2.0",
+        6 => "5.1",
+        8 => "7.1",
+        _ => "",
+    };
+    env.insert("SUNSHINE_CLIENT_AUDIO_CONFIGURATION", layout.into());
+    env
+}
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
     app: Option<(crate::managed_app::Managed, crate::preparation::Prepared)>,
@@ -115,6 +165,7 @@ impl Launches {
         owner: [u8; 32],
         keyid: u32,
         route: (std::net::IpAddr, std::net::IpAddr),
+        mut env: LaunchEnvironment,
     ) -> io::Result<()> {
         let key: [u8; 16] = hex::decode(encoded)
             .ok()
@@ -139,7 +190,10 @@ impl Launches {
             .split_first()
             .ok_or(io::Error::other("no configured target"))?;
         let streams = crate::streaming::Streams::new(route, self.media.clone(), self.codecs)?;
+        env.insert("SUNSHINE_APP_ID", app_id.to_string());
+        env.insert("SUNSHINE_APP_NAME", app.name.clone());
         let mut command = Command::new(program);
+        command.envs(&env);
         if !app.directory.is_empty() {
             command.current_dir(&app.directory);
         }
@@ -161,14 +215,15 @@ impl Launches {
         if self.companions.0.len() + app.detached.len() > 16 {
             return Err(io::Error::other("Too many active companion processes."));
         }
-        let prepared = crate::preparation::Prepared::start(&steps, &app.directory)?;
+        let prepared = crate::preparation::Prepared::start(&steps, &app.directory, &env)?;
         let mut pending = Companions::default();
         for args in &app.detached {
             let (exe, argv) = args
                 .split_first()
                 .ok_or(io::Error::other("Invalid companion command."))?;
             let mut cmd = Command::new(exe);
-            cmd.args(argv)
+            cmd.envs(&env)
+                .args(argv)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -294,8 +349,9 @@ impl Launches {
                 .find(|(k, _)| k.eq_ignore_ascii_case("session"))
                 .map(|(_, v)| v.trim());
             let mut extra = String::new();
-            let mut description = String::from(
-                "v=0\r\na=x-ss-general.featureFlags:0\r\na=x-ss-general.encryptionSupported:7\r\na=x-ss-general.encryptionRequested:7\r\na=fmtp:97 surround-params=21101\r\n",
+            let mut description = format!(
+                "v=0\r\na=x-ss-general.featureFlags:0\r\n{}a=fmtp:97 surround-params=21101\r\n",
+                s.streams.encryption_description()
             );
             if self.codecs.hevc {
                 description += "sprop-parameter-sets=AAAAAU\r\n";
@@ -377,6 +433,23 @@ fn encrypt_record(key: &[u8; 16], count: u32, origin: u8, plain: &[u8]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Only complete numeric modes and recognized channel counts reach application processes.
+    #[test]
+    fn client_metadata_defaults_and_surround() {
+        for (wire, layout) in [("6", "5.1"), ("8", "7.1"), ("1", ""), ("bad", "2.0")] {
+            let args = [
+                ("surroundAudioInfo", wire),
+                ("mode", "1600x900x60x1"),
+                ("hdrMode", "1"),
+            ]
+            .into();
+            let env = client_environment(&args);
+            assert_eq!(env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"], layout);
+            assert_eq!(env["SUNSHINE_CLIENT_WIDTH"], "0");
+            assert_eq!(env["SUNSHINE_CLIENT_HDR"], "true");
+            assert_eq!(env["SUNSHINE_CLIENT_HOST_AUDIO"], "false");
+        }
+    }
     /// Verify routing by key, rejection of forgery and replay, and direction-specific reply decryption.
     #[test]
     fn encrypted_exchange() {
@@ -395,7 +468,7 @@ mod tests {
             std::net::Ipv4Addr::LOCALHOST.into(),
         );
         launches
-            .start(1, &hex::encode(key), [1; 32], 0, route)
+            .start(1, &hex::encode(key), [1; 32], 0, route, Default::default())
             .unwrap();
         let request =
             encrypt_record(&key, 1, b'C', b"OPTIONS * RTSP/1.0\r\nCSeq: 9\r\n\r\n").unwrap();
@@ -420,7 +493,7 @@ mod tests {
         assert!(launches.sessions.is_empty());
         assert!(
             launches
-                .start(1, &hex::encode(key), [1; 32], 0, route)
+                .start(1, &hex::encode(key), [1; 32], 0, route, Default::default())
                 .is_err()
         );
     }

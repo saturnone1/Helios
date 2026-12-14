@@ -15,6 +15,8 @@ mod lifetime;
 mod locale;
 mod managed_app;
 mod network;
+#[cfg(windows)]
+mod outputs;
 mod packet;
 mod pairing;
 mod preferences;
@@ -318,6 +320,7 @@ fn serve(
                         owner,
                         value("rikeyid").parse::<i64>().unwrap_or_default() as u32,
                         (local, socket.peer_addr()?.ip()),
+                        launch::client_environment(&args),
                     )
                     .inspect_err(|error| {
                         println!("launch failed device={} error={error}", hex::encode(owner))

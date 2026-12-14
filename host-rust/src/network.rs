@@ -14,6 +14,8 @@ pub struct Network {
     pub bind_address: String,
     /// Zero follows the port passed by the installer or the operator.
     pub port: u16,
+    /// Loopback media policy. The established Rust default requires encrypted media.
+    pub lan_encryption_mode: u8,
 }
 impl Default for Network {
     fn default() -> Self {
@@ -21,12 +23,14 @@ impl Default for Network {
             address_family: "ipv4".into(),
             bind_address: String::new(),
             port: 0,
+            lan_encryption_mode: 2,
         }
     }
 }
 impl Network {
     pub fn valid(&self) -> bool {
         matches!(self.address_family.as_str(), "ipv4" | "both")
+            && self.lan_encryption_mode <= 2
             && (self.port == 0 || (1029..=65514).contains(&self.port))
             && (self.bind_address.is_empty()
                 || self.bind_address.parse::<IpAddr>().is_ok_and(|ip| {

@@ -242,3 +242,28 @@ The staged Windows payload is at `C:/Users/taewon/orca/artifacts/sun105-web/0.1.
 | sunshine-host.exe | 23B384B4497E4309244CC052D9815E6E8536F9126735D9D4306E7A4C1C439FB3 |
 | process-audio.exe | 36C1D5BD4361DDDAA05B268B825753695E544907249CF4535EFF2FA36F17D9EA |
 | SHA256SUMS | B3ADD490F489BBCA5CF650E3D208A402E2C6FB74D6427E931838F605F5E18EA0 |
+
+## Candidate 0.1.0-web-rc.10
+
+Three additional settings produced observable streaming effects in the isolated Windows host. This brings the historical inventory to **48 of 104 Rust-backed settings exercised on the fixture**. Within those 48, the control trace still marks 16 older settings as wired with their individual effects unmeasured. Of the 56 outstanding rows, six NVENC and three Quick Sync settings await positive physical-device tests, two audio-routing settings have only an absent-endpoint test, and 45 lack a verified working control. The per-key trace records dependencies and platform scope. [Control trace](WEB-CONTROL-TRACE.md)
+
+| Workflow | Runtime evidence | Scope and remaining work |
+|---|---|---|
+| Local media protection | Browser saved and restarted each of the three modes. The paired test receiver checked the advertised supported/requested masks (5/1, 7/1, 7/7). Video-only encryption, audio-only encryption, clear media and mandatory encryption each produced decoded video and PCM. A receiver declining required encryption failed. Restore and restart returned to the prior policy. | Restricted to loopback. Authentication and encrypted control remain required. WAN policy and non-loopback LAN verification remain outstanding. |
+| Display selection and FP16 SDR | The browser stored the stable Windows display ID. The host checked the launched application's window against that output. Software H.264 decoded a four-swatch ramp to 31/81/145/209 on the default path, 1/20/71/163 on the FP16 path, then 31/81/145/209 after rollback. | Windows.Graphics.Capture on an owned SDR window. The color-space check uses DXGI. Mirrored and hot-plugged displays, HDR, whole-display and other platform capture require separate fixtures. |
+| Applications | Browser tests selected alphabetical, reverse and catalog order, filtered with mixed case and surrounding whitespace, then cleared the query. A paired launch preserved the protocol catalog ID. The fixture recorded application ID and name in global prep, application prep, undo and companion processes. The launched window reported its ID, name, requested dimensions, frame rate and audio layout. | Process-scoped environment also carries HDR, SOPS, GCMAP and host-audio request values. Client display name and custom surround parameters remain open. Non-Windows collation and process inheritance require separate tests. |
+| IPv6 and management | A fresh client paired on ::1, listed apps and received video and audio. Unpair denied subsequent listing. The local featured-page redirect and offline license and notice texts matched the checked-in content. The display editor passed 390- and 1280-pixel overflow and keyboard-focus checks. | The Qt command-line interoperability evidence covers application listing and revocation. Interactive upstream client playback and PIN UI remain open. |
+
+The Windows Rust test suite passed 35 tests with one ignored. Clippy passed with warnings denied. Both the application and synthetic ramp used disposable profiles. The test read the active display configuration and captured only the fixture window. No driver changes or system-wide configuration are required.
+
+The staged payload is at `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.10/payload`. All 17 payload entries were rehashed against the adjacent manifest. Packaging can exercise the launcher with `Sunshine-Operator.exe <disposable-profile> <free-base-port>` and `SUNSHINE_BROWSER_URL_ONLY=1` with stdout redirected to a private pipe. The ready management endpoint uses the private profile hostname and base port plus one. Independent RC.10 installation and rollback remain pending.
+
+| Artifact | SHA-256 |
+|---|---|
+| Sunshine-Operator.exe | 6AA45777142B7267D758CE18CF91EB55762553BF255A09DC99A75B4C0FB7EE7E |
+| sunshine-host.exe | D85DB5D9FAA43B492BDA4717399E6AF7D1DFAF6CD017F44FE4A12E15487553D2 |
+| SHA256SUMS | B29782D415F89A15DDBECEA20E667291CB43367910D59AB6F4D339C24071F3AF |
+
+The test-only receiver source is archived next to the stage as `media-receiver-source.zip` (SHA-256 `60F7A3B60277D0C9CDF6D06718951730DFFEE14D61A2A8325FA0B3276FF28BB3`). The receiver executable used for staged verification has SHA-256 `D03432F7150700F23CE1431DD78909A423BD9B978C2EC88ECFC4368C7B5F75DC`. Its file sink selects encryption flags and checks SDP before decoding either track. For newer local Moonlight sources, the corresponding fixture patch applies to revision `17eb7200`. Set `SUNSHINE_TEST_MEDIA_POLICY_CLIENT` and `SUNSHINE_TEST_CODEC_CLIENT` to the fixture receiver and retain the ordinary `SUNSHINE_TEST_CLIENT` for enrollment and IPv6 streaming. [Fixture patch](tests/media-policy-file-sink.patch)
+
+The staged AMD AMF browser run measured 30/79/145/208 before FP16, 1/17/71/163 with FP16, and 30/79/145/208 after rollback. The launcher delivered the recovery URL with the streaming port occupied and exited after authenticated shutdown. The Qt client listed the imported test host and failed after revocation. The staged browser also passed two pending PIN requests, stale denial, paired IPv6 streaming, grants and expiry, and keyboard navigation. The screenshots are in the stage directory alongside the manifest.

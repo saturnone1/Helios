@@ -144,3 +144,10 @@ summary {
 .appearance form {
   max-width: 24rem;
 }
+
+.legal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow: auto;
+}
