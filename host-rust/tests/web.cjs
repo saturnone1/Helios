@@ -83,6 +83,7 @@ async function verifyCadence(exe) {
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        SUNSHINE_WEB_PREVIEW: "1",
         SUNSHINE_BROWSER_URL_ONLY: "1",
         SUNSHINE_ALLOWED_AUDIO_ENDPOINT: "sun105-missing-render-endpoint",
       },
@@ -112,11 +113,7 @@ async function verifyCadence(exe) {
       host.stderr.on("data", () => {});
     });
     await ready;
-    const address =
-      "http://" +
-      (await fs.readFile(path.join(root, "host.id"), "utf8")) +
-      ".localhost:" +
-      (base + 1);
+    const address = `http://sunshine-${base + 1}.localhost:${base + 1}`;
     browser = await chromium.launch({
       executablePath: process.env.BROWSER_EXE,
       headless: true,

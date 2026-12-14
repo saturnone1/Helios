@@ -130,7 +130,16 @@ fn page(
                 ""
             };
             let label = esc(locale.label(label));
-            nav.push_str(&format!("<a href='{url}'{current}>{label}</a>"));
+            let glyph = match *url {
+                "/" => "M3 10l9-7 9 7v10h-6v-7H9v7H3z",
+                "/pin" => "M5 10h14v11H5z M8 10V7a4 4 0 018 0v3",
+                "/apps" => "M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
+                "/clients" => "M2 4h15v12H2z M5 20h9 M18 10h4v11h-4z",
+                "/config" => "M3 6h8m4 0h6M3 12h2m4 0h12M3 18h10m4 0h4 M11 3v6M6 9v6m8 0v6",
+                "/grants" => "M3 7h7l2 3h9v10H3z",
+                _ => "M3 12h4l3-7 4 14 3-7h4",
+            };
+            nav.push_str(&format!("<a href='{url}'{current}><svg aria-hidden=true viewBox='0 0 24 24'><path d='{glyph}'/></svg>{label}</a>"));
         }
         nav.push_str(&format!(
             "<a href='/password'>{}</a><a href='/logout'>{}</a>",
@@ -154,8 +163,15 @@ fn page(
         }
         appearance += &format!("</select><button>{apply}</button></form></details>");
     }
+    let mobile_nav = if authenticated {
+        format!(
+            "<details class=mobile-nav><summary>Menu</summary><nav aria-label='Host management'>{nav}</nav></details>"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<!doctype html><html lang='{}' data-theme='{palette}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}{}</style><header><div><strong>Sunshine</strong><nav aria-label='Host management'>{nav}</nav>{appearance}</div></header><main><h1>{title}</h1>{body}</main></html>",
+        "<!doctype html><html lang='{}' data-theme='{palette}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}{}</style><a class=skip href='#content'>Skip to content</a><header><div><strong class=brand><i aria-hidden=true></i>Sunshine</strong><div class=rail><nav aria-label='Host management'>{nav}</nav></div>{mobile_nav}{appearance}</div></header><main id=content tabindex=-1><h1>{title}</h1>{body}</main></html>",
         esc(&locale.language),
         include_str!("admin.css"),
         include_str!("themes.css")
@@ -198,17 +214,26 @@ pub fn account_record(path: &Path) -> io::Result<String> {
     }
     Ok(record)
 }
+/// Production management always uses the legacy TLS entry. The explicit preview is loopback-only.
+pub fn management_tls() -> bool {
+    std::env::var("SUNSHINE_WEB_PREVIEW").as_deref() != Ok("1")
+}
+/// Browsers scope cookies by host rather than port. Keep each local management port on its own host.
+fn management_host(base: u16) -> String {
+    let port = base + 1;
+    format!("sunshine-{port}.localhost:{port}")
+}
 /// Bind before announcing readiness. The private bootstrap file gates first-account creation.
 pub fn start(
     server: Arc<Server>,
     port: u16,
-    id: &str,
     name: String,
     dir: &Path,
     state: Arc<Mutex<State>>,
     pairs: Arc<Mutex<Pairing>>,
 ) -> io::Result<thread::JoinHandle<()>> {
-    let host = format!("{id}.localhost:{}", port + 1);
+    let host = management_host(port);
+    let scheme = if management_tls() { "https" } else { "http" };
     let locale = crate::locale::Catalog::load(&state.lock().unwrap().launches.media.locale);
     let mut bootstrap = None;
     let account_name = state
@@ -224,7 +249,7 @@ pub fn start(
     } else {
         let nonce = secret()?;
         let body = form(
-            &format!("http://{host}/setup"),
+            &format!("{scheme}://{host}/setup"),
             &format!("<input type=hidden name=bootstrap value='{nonce}'>"),
             "Set up Sunshine",
         );
@@ -234,7 +259,11 @@ pub fn start(
         )?;
         bootstrap = Some(nonce);
     }
-    println!("management http://{host}/");
+    if management_tls() {
+        println!("management https://localhost:{}/", port + 1);
+    } else {
+        println!("management http://{host}/");
+    }
     let mut admin = Admin {
         palette: "auto",
         locale,
@@ -289,7 +318,24 @@ impl Admin {
             .is_some_and(|(v, end)| *end > Instant::now() && owns("sunshine", v));
         let setup = self.setup.as_ref().is_some_and(|v| owns("setup", v));
         let mut fields = Fields::new();
-        let origin = format!("http://{}", self.host);
+        let scheme = if management_tls() { "https" } else { "http" };
+        let origin = format!("{scheme}://{}", self.host);
+        if management_tls()
+            && [
+                format!("localhost:{}", self.port + 1),
+                format!("127.0.0.1:{}", self.port + 1),
+            ]
+            .iter()
+            .any(|h| Some(h.as_str()) == header(&r, "Host"))
+        {
+            if r.method() != &Method::Get || !r.url().starts_with('/') {
+                return r.respond(Response::empty(403));
+            }
+            let target = format!("{origin}{}", r.url());
+            let loc = Header::from_bytes("Location", target.as_bytes())
+                .map_err(|_| io::Error::other("Invalid management path"))?;
+            return r.respond(Response::empty(302).with_header(loc));
+        }
         // Upload forms have a dedicated bounded body and carry no management credentials in their URL.
         if post && path.starts_with("/cover-upload/") {
             let authorized = signed
@@ -353,6 +399,15 @@ impl Admin {
                         || (path == "/setup" && header(&r, "Origin") == Some("null")))
                     && header(&r, "Content-Type") == Some("application/x-www-form-urlencoded")
                     && r.body_length().is_some_and(|n| n <= 8192)));
+        if valid && !post && path == "/images/logo-sunshine-45.png" {
+            let logo = include_bytes!(
+                "../../src_assets/common/assets/web/public/images/logo-sunshine-45.png"
+            );
+            return r.respond(
+                Response::from_data(&logo[..])
+                    .with_header(Header::from_bytes("Content-Type", "image/png").unwrap()),
+            );
+        }
         if valid
             && signed
             && !post
@@ -454,7 +509,13 @@ impl Admin {
                 let v = secret()?;
                 cookie = Some(format!("__Host-sunshine={v}"));
                 self.session = Some((v, Instant::now() + Duration::from_secs(1800)));
-                redirect("/", &mut location)
+                redirect(
+                    NAV.iter()
+                        .find(|(url, _)| *url == val("return_to"))
+                        .map(|(url, _)| *url)
+                        .unwrap_or("/"),
+                    &mut location,
+                )
             } else {
                 if post {
                     status = 403;
@@ -474,15 +535,18 @@ impl Admin {
                         },
                         form(
                             "/login",
-                            &LOGIN
-                                .replace(
-                                    "Username",
-                                    &esc(self.locale.text("_common", "username", "Username"))
-                                )
-                                .replace(
-                                    "Password",
-                                    &esc(self.locale.text("_common", "password", "Password"))
-                                ),
+                            &format!(
+                                "{LOGIN}<input type=hidden name=return_to value='{}'>",
+                                esc(if post { val("return_to") } else { &path })
+                            )
+                            .replace(
+                                "Username",
+                                &esc(self.locale.text("_common", "username", "Username"))
+                            )
+                            .replace(
+                                "Password",
+                                &esc(self.locale.text("_common", "password", "Password"))
+                            ),
                             &esc(self.locale.label("Sign in"))
                         )
                     ),
@@ -845,7 +909,7 @@ impl Admin {
                     "Host listeners ready"
                 };
                 body += &format!(
-                    "<section><h2>{}</h2><p>{service} · Rust host {}</p></section>",
+                    "<section class=host-summary><div><h2>Host status</h2><strong>{}</strong><p>{service}</p></div><div><h2>Installed version</h2><strong>{}</strong></div><a class=primary href='/pin'>PIN pairing</a></section>",
                     esc(&self.name),
                     env!("CARGO_PKG_VERSION")
                 );
@@ -869,7 +933,7 @@ impl Admin {
                     Ok(None) => (),
                 }
                 if !self.state.lock().unwrap().listeners.is_empty() {
-                    body += "<p><a href='/pin'>Pair a device</a></p>";
+                    body += "<p>Add this PC in Moonlight, then open PIN pairing to approve the connection.</p>";
                 }
                 body += &format!(
                     "<p>Active application sessions: {}</p>",
@@ -906,8 +970,10 @@ impl Admin {
                         esc(self
                             .locale
                             .text("pin", "cancel_pairing", "Decline selected device"));
+                    let selected = esc(label);
+                    let address = esc(&device.address);
                     panels += &format!(
-                        "<form class=pin-panel id=pin-{id} method=post><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>{decline}</button></form>"
+                        "<form class=pin-panel id=pin-{id} method=post><p><strong>{selected}</strong><br>{address}</p><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>{decline}</button></form>"
                     );
                     styles +=
                         &format!("main:has(#request-{id}:checked) #pin-{id}{{display:block}}");
@@ -926,7 +992,7 @@ impl Admin {
                             1,
                         ));
                     }
-                    body += "<p><a href='/pin?watch=1'>Watch for pairing requests</a></p>";
+                    body += "<section><h2>Pending devices</h2><p>Start pairing in Moonlight to see the requesting device here.</p><a href='/pin?watch=1'>Watch for pairing requests</a></section>";
                     body += &format!(
                         "<p>{}</p>",
                         esc(self.locale.text(
@@ -941,7 +1007,7 @@ impl Admin {
                             .locale
                             .text("pin", "select_pairing", "Choose a pending device"));
                     body += &format!(
-                        "<style>{styles}</style><fieldset><legend>{choose}</legend>{rows}</fieldset>{panels}"
+                        "<style>{styles}</style><div class=pair-work><fieldset><legend>{choose}</legend>{rows}</fieldset><section><h2>Approve request</h2><p>Select the requesting device, then enter its PIN.</p>{panels}</section></div>"
                     );
                 }
                 body += "<p><a href='/pin'>Refresh requests</a></p>";
@@ -1013,7 +1079,7 @@ impl Admin {
                         .text("apps", "search_placeholder", "Search applications"));
                 let sort_label = esc(self.locale.text("apps", "sort_by_name", "Sort by name"));
                 body += &format!(
-                    "<form method=get><label>{search_label}<input type=search name=q value='{}'></label><label>{sort_label}<select name=sort>",
+                    "<form class=filterbar method=get><label>{search_label}<input type=search name=q value='{}'></label><label>{sort_label}<select name=sort>",
                     esc(val("q"))
                 );
                 for (id, key, fallback) in [
@@ -1057,12 +1123,24 @@ impl Admin {
                 let delete = esc(self
                     .locale
                     .text("apps", "delete_title", "Delete application"));
-                let editor = |id, app| {
+                let editor = |id, app: &crate::catalog::App| {
                     crate::app_editor::editor(
                         &crate::app_editor::draft(id, catalog.revision, app),
                         &self.locale,
                     )
                 };
+                body += &format!(
+                    "<section><details><summary>{add}</summary>{}</details></section>",
+                    editor(
+                        None,
+                        &crate::catalog::App {
+                            wait_all: cfg!(windows),
+                            auto_detach: cfg!(windows),
+                            exit_timeout: if cfg!(windows) { 5 } else { 0 },
+                            ..Default::default()
+                        }
+                    )
+                );
                 for (id, app) in matches {
                     let choices = catalog
                         .entries
@@ -1111,18 +1189,6 @@ impl Admin {
                         )
                     );
                 }
-                body += &format!(
-                    "<section><details><summary>{add}</summary>{}</details></section>",
-                    editor(
-                        None,
-                        &crate::catalog::App {
-                            wait_all: cfg!(windows),
-                            auto_detach: cfg!(windows),
-                            exit_timeout: if cfg!(windows) { 5 } else { 0 },
-                            ..Default::default()
-                        }
-                    )
-                );
                 if catalog.previous.is_some() {
                     body += &form(
                         "/apps",
@@ -1140,7 +1206,7 @@ impl Admin {
             "/config" => {
                 let search = val("q").to_lowercase();
                 body += &format!(
-                    "<form method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
+                    "<form class=filterbar method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
                     esc(val("q"))
                 );
                 let unavailable =
@@ -1263,6 +1329,7 @@ impl Admin {
                         body += "<p>No matching settings.</p>";
                     }
                 }
+                body += "<div class=setting-jumps aria-label='Setting groups'><a href='#hostname'>Hostname</a><a href='#file_state'>Profile files</a><a href='#input'>Input</a><a href='#software'>Software encoder</a><a href='#address_family'>Network</a></div>";
                 let saved = fs::read_to_string(self.dir.join("hostname"))?;
                 body += &format!(
                     "<section><p>Active hostname: <strong>{}</strong></p><form method=post><label>Discovery hostname<input required maxlength=63 id=hostname name=name value='{}'></label><button name=action value=save>Save hostname</button></form>",

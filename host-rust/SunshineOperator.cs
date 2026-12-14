@@ -155,7 +155,8 @@ public sealed class SunshineOperator {
     /// <summary>Launch the Rust management host and open its verified ready generation in the browser.</summary>
     [STAThread] public static int Main(string[] args) {
         try {
-            if (args.Length < 2) throw new ArgumentException("Usage: Sunshine-Operator.exe PROFILE BASE_PORT [PROGRAM ARG ...]");
+            if (args.Length == 1) args = new[] { args[0], "47989" };
+            if (args.Length < 2) throw new ArgumentException("Usage: Sunshine-Operator.exe PROFILE [BASE_PORT [PROGRAM ARG ...]]");
             var root = Path.GetDirectoryName(typeof(SunshineOperator).Assembly.Location);
             var profile = Path.GetFullPath(args[0]);
             args[0] = profile;

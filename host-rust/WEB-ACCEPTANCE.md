@@ -330,3 +330,32 @@ Stage directory: `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.11`. Th
 | encoder-effects.json | 6FEF6B433E579DEEA472D970B5E303D4747BDB6EF3C3C45C9E2493A8AD2AAA64 |
 
 The final staged launcher run passed cold-start recovery, local Qt application listing and revocation, the ten paired effect measurements, paired HEVC and AV1 decoding, IPv6 capture, scoped grants and expiry, stale enrollment refusal and authenticated shutdown. The expected absent-audio-endpoint failure and the recovered default route also passed. The suite verified focus and 390- and 1280-pixel layouts. It left the physical NVIDIA, Intel and dedicated audio endpoint requirements open.
+
+## RC.13 connection workbench and management entry
+
+The review dashboard runs at `http://sunshine-52990.localhost:52990/` in an isolated Orca browser profile. Page receipt `4305489a-f8f1-4114-859a-0de543f4737a` showed Home, Host listeners ready and version 0.1.0-web-rc.13 after a normal demo sign-in. The demo has a local 30-minute session. The review binary lives in `%LOCALAPPDATA%/Sunshine-Workbench-RC13`. The existing RC.11 installer and RC.12 streaming evidence remain separate.
+
+### Address provenance and behavior
+
+| Address | Provenance and result |
+| --- | --- |
+| `https://localhost:47990/` | Standard Sunshine install documented in `docs/getting_started.md`, with 47989 in `src/config.cpp` and a +1 WebUI offset in `src/confighttp.h`. The Rust launcher now accepts a profile as its sole argument and uses this base by default. The Rust host was exercised on the real port in a disposable profile. |
+| `https://localhost:51190/` | The custom policy build's `E:/Sunshine-policy-deb5/isolated.conf` sets base 51189. This is the configuration-derived entry on that build. |
+| `https://127.0.0.1:52890/` | The pass2 service test explicitly changed base 51189 to 52889 in a copy. Its service report records authenticated Home, PIN and Settings. This was an isolated comparison. |
+| `http://2506b821-9db5-42bb-a736-ffe1d8b7473b.localhost:56632/` | RC.11 built its cookie hostname from the private profile UUID. The worker selected free base 56631 for the earlier review and the host added one. |
+| `http://sunshine-52990.localhost:52990/` | Current review override. The port is fixed for this preview. Normal launches serve TLS. An explicit `SUNSHINE_WEB_PREVIEW=1` enables the loopback HTTP preview. |
+
+Normal management binds only IPv4 loopback. A GET at a legacy localhost or 127.0.0.1 address redirects to the same route on a stable per-port Sunshine hostname. For example the browser verified that `https://localhost:47990/apps` redirects to `https://sunshine-47990.localhost:47990/apps` and returns to Applications after sign-in. The entry issues no cookies and rejects POST. Cookie hosts are distinct because cookies do not distinguish ports. The existing private bootstrap, session expiry, Origin and Host validation still apply at the destination. Canonical HTTPS uses the profile certificate. Automated HTTPS checks accepted that disposable certificate only in the test browser. The test closed its canonical listener. The visible review uses the explicitly selected preview origin.
+
+### Visual and workflow evidence
+
+Read the customized Vue Home, Navbar and pass2 fixture in the connection-workbench checkout. Re-rendered the compiled Vue workbench for dark/light desktop/mobile against its archived fixture. The original service screenshots identify which states were captured against a real legacy service. Compared with RC.11's horizontal navigation, the restored Rust shell uses the Sunshine logo, desktop navigation rail, a mobile Menu, a host summary with service status and installed version, and a direct PIN-pairing action. Applications puts creation before catalog entries. PIN shows the selected device beside its approval form, devices retain enable and unpair actions, and Settings provides links to real inputs alongside search.
+
+`host-rust/tests/workbench.cjs` captured Home, Applications, PIN, Devices and Settings on actual RC.11 and RC.13 hosts at 1440 and 390 pixels, for 20 screenshots. Each RC.13 page passed the keyboard focus and viewport overflow checks. The authenticated browser regression passed setup/login, the two pending PIN choices and stale refusal, application edits and covers, device disable/enable/unpair, and settings save/restart and rollback. The separate occupied-stream-port test passed management-only recovery. Rust tests and Clippy passed. The browser operating-system trust store and the owner's production profile were untouched.
+
+Evidence directory: `C:/Users/taewon/orca/artifacts/sun105-workbench-review`. Compare `host-fixture-v2-dark-1440.png`, `before-home-1440.png` and `after-home-1440.png`; mobile, PIN, app, device and settings screenshots are adjacent. Release and device parity counts from RC.11 have not been increased for this work.
+
+| Review binary | SHA-256 |
+| --- | --- |
+| sunshine-host.exe | 5920E3B019F244EE61A612999DCC18931AA83E1F55309A1BF91FA35401E6430D |
+| Sunshine-Operator.exe | CD6679FBBB5E1F718E424891DFCD495B6C245A8AC0BEED02F1CADF1F079FED39 |

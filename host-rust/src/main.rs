@@ -592,14 +592,26 @@ fn run(
     }
     let admin = if web {
         if management.is_none() {
-            *management = Some(Arc::new(
-                tiny_http::Server::http(("127.0.0.1", launcher + 1)).map_err(io::Error::other)?,
-            ));
+            let bind = ("127.0.0.1", launcher + 1);
+            let server = if admin::management_tls() {
+                let st = state.lock().unwrap();
+                let (key, cert) =
+                    pairing::configured_identity(Path::new(&args[1]), &st.launches.media)?;
+                tiny_http::Server::https(
+                    bind,
+                    tiny_http::SslConfig {
+                        certificate: cert.to_pem()?,
+                        private_key: key.private_key_to_pem_pkcs8()?,
+                    },
+                )
+            } else {
+                tiny_http::Server::http(bind)
+            };
+            *management = Some(Arc::new(server.map_err(io::Error::other)?));
         }
         Some(admin::start(
             management.as_ref().unwrap().clone(),
             launcher,
-            &id,
             hostname.clone(),
             Path::new(&args[1]),
             state.clone(),
