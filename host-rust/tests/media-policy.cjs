@@ -34,7 +34,7 @@ module.exports = async function verifyMedia({
       process.env.SUNSHINE_TEST_MEDIA_POLICY_CLIENT,
       ["--capture-app", target, peer, "2", dir],
       {
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
         env: {
           ...process.env,
@@ -43,6 +43,10 @@ module.exports = async function verifyMedia({
         },
       }
     );
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-4096);
+    });
     const timer = setTimeout(() => proc.kill(), 30000);
     try {
       const code = await new Promise((ok, fail) => {
@@ -53,7 +57,16 @@ module.exports = async function verifyMedia({
         assert(code !== null && code !== 0, name);
         return;
       }
-      assert.equal(code, 0, name);
+      if (code !== 0) {
+        const reason =
+          stderr.match(
+            /RTSP (?:PLAY|ANNOUNCE|SETUP) rejected or out of sequence \(status Some\(\d+\), request \d+\)/
+          )?.[0] ||
+          (stderr.includes("capture missing video or audio")
+            ? "capture missing video or audio"
+            : "receiver failed");
+        throw new Error(name + ": " + reason + " (exit " + code + ")");
+      }
       assert((await fs.stat(path.join(dir, "audio.s16le"))).size > 0);
       const pixels = execFileSync(
         process.env.SUNSHINE_FFMPEG,

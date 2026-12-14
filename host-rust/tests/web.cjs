@@ -1324,6 +1324,18 @@ async function verifyCadence(exe) {
       const oldRevision = await revisionField.inputValue();
       const secondPeer = path.join(root, "second-peer");
       await enroll(secondPeer);
+      if (process.env.SUNSHINE_TEST_PLAY_READINESS) {
+        await require("./play-readiness.cjs")({
+          root,
+          target,
+          peer,
+          secondPeer,
+          stateData,
+          page,
+          post,
+          address,
+        });
+      }
       assert.equal(
         await post(page, "/clients", {
           action: "forget-all",

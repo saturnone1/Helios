@@ -163,9 +163,23 @@ fn serve(
             }
             if buf.len() == expected + 24 {
                 let response = state.lock().unwrap().launches.reply(&buf);
-                if let Some(bytes) = response {
-                    s.write_all(&bytes)?;
-                }
+                let bytes = match response {
+                    None => return Ok(()),
+                    Some(launch::Reply::Bytes(bytes)) => bytes,
+                    Some(launch::Reply::Wait(play)) => loop {
+                        let mut st = state.lock().unwrap();
+                        let stopping = st.stopping;
+                        if let std::task::Poll::Ready(bytes) = play.poll(&mut st.launches, stopping)
+                        {
+                            break bytes.ok_or_else(|| {
+                                io::Error::other("Could not encode PLAY response")
+                            })?;
+                        }
+                        drop(st);
+                        thread::sleep(Duration::from_millis(25));
+                    },
+                };
+                s.write_all(&bytes)?;
                 return Ok(());
             }
             continue;

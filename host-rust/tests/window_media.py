@@ -17,7 +17,11 @@ def target(root):
 
     if (root / "slow-window").exists():
         import time
-        time.sleep(1.25)
+        time.sleep(1.5)
+    if (root / "absent-window").exists():
+        import time
+        time.sleep(12)
+        return
     display_test = (root / "monitor-pattern").exists()
     if display_test:
         ctypes.windll.user32.SetProcessDPIAware()

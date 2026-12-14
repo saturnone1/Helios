@@ -71,7 +71,111 @@ struct Session {
     expires: Instant,
     received: Option<u32>,
     sent: u32,
+    awaiting_window: bool,
 }
+/// A ready response can be written immediately. A pending PLAY releases the global state lock
+/// between checks so another paired client or the operator can act during application startup.
+pub enum Reply {
+    Bytes(Vec<u8>),
+    Wait(Play),
+}
+
+pub struct Play {
+    alias: u64,
+    key: [u8; 16],
+    counter: u32,
+    seq: u32,
+    started: Instant,
+}
+
+impl Play {
+    /// Poll once under the state lock. A removed reservation can never be matched to a new launch.
+    pub fn poll(
+        &self,
+        launches: &mut Launches,
+        stopping: bool,
+    ) -> std::task::Poll<Option<Vec<u8>>> {
+        let elapsed = self.started.elapsed();
+        let session = launches.sessions.iter_mut().find(|s| s.alias == self.alias);
+        let result = match session {
+            _ if stopping => Err("host is stopping"),
+            None => Err("reservation ended before playback"),
+            Some(s) => {
+                let app = &mut s
+                    .app
+                    .as_mut()
+                    .expect("live reservation owns its application")
+                    .0;
+                let attempt = match app.target() {
+                    Ok(target) => s
+                        .streams
+                        .play(target, s.key, s.keyid)
+                        .map_err(|e| play_cause(&e)),
+                    Err(_) if !app.running().unwrap_or(false) => {
+                        Err("owned application exited before window readiness")
+                    }
+                    Err(_) if elapsed < Duration::from_secs(3) => return std::task::Poll::Pending,
+                    Err(_) => {
+                        Err("timed out waiting for a visible window of the owned application")
+                    }
+                };
+                s.awaiting_window = false;
+                attempt
+            }
+        };
+        let status = if let Err(reason) = result {
+            crate::events::record_at(
+                4,
+                &format!(
+                    "PLAY session S{} failed after {} ms: {reason}",
+                    self.alias,
+                    elapsed.as_millis()
+                ),
+                None,
+            );
+            "503 Service Unavailable"
+        } else {
+            crate::events::record(
+                &format!(
+                    "PLAY session S{} ready after {} ms",
+                    self.alias,
+                    elapsed.as_millis()
+                ),
+                None,
+            );
+            "200 OK"
+        };
+        let response = format!(
+            "RTSP/1.0 {status}\r\nCSeq: {}\r\nContent-Length: 0\r\n\r\n",
+            self.seq
+        );
+        std::task::Poll::Ready(encrypt_record(
+            &self.key,
+            self.counter,
+            b'H',
+            response.as_bytes(),
+        ))
+    }
+}
+
+/// Only fixed messages enter operator diagnostics. Process arguments and paths stay private.
+fn play_cause(e: &io::Error) -> &'static str {
+    match e.to_string().as_str() {
+        "The selected render endpoint is unavailable." => "selected render endpoint unavailable",
+        "Application window is outside its selected output or the output does not support the requested SDR route." => {
+            "selected output or SDR route unavailable"
+        }
+        "test pattern does not cover the visible display" => {
+            "authorized monitor pattern unavailable"
+        }
+        "configure SUNSHINE_FFMPEG" => "media executable is not configured",
+        _ if e.kind() == io::ErrorKind::NotFound => "missing media executable or capture helper",
+        _ => {
+            "media pipeline initialization failed; check capture route, helper executables and encoder"
+        }
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.streams
@@ -254,6 +358,7 @@ impl Launches {
             expires: Instant::now() + Duration::from_secs(30),
             received: None,
             sent: 0,
+            awaiting_window: false,
         });
         Ok(())
     }
@@ -308,7 +413,7 @@ impl Launches {
             .map(|s| s.transfers.clone())
     }
     /// Authenticate a record before dispatch and never share counters across reservations.
-    pub fn reply(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+    pub fn reply(&mut self, data: &[u8]) -> Option<Reply> {
         if data.len() < 24 {
             return None;
         }
@@ -327,6 +432,9 @@ impl Launches {
             ) else {
                 continue;
             };
+            if s.awaiting_window {
+                return None;
+            }
             s.received = Some(count);
             let request = std::str::from_utf8(&plain).ok()?;
             let (head, sdp) = request.split_once("\r\n\r\n")?;
@@ -375,14 +483,26 @@ impl Launches {
                     }
                 }
                 "PLAY" => {
-                    if s.streams
-                        .play(session, &mut s.app.as_mut().unwrap().0, s.key, s.keyid)
-                        .is_ok()
-                    {
-                        ("200 OK", "")
-                    } else {
-                        ("503 Service Unavailable", "")
+                    if s.streams.can_play(session) {
+                        s.sent = s.sent.checked_add(1)?;
+                        s.awaiting_window = true;
+                        crate::events::record(
+                            &format!(
+                                "PLAY session S{} waiting for owned application window",
+                                s.alias
+                            ),
+                            None,
+                        );
+                        return Some(Reply::Wait(Play {
+                            alias: s.alias,
+                            key: s.key,
+                            counter: s.sent,
+                            seq,
+                            started: Instant::now(),
+                        }));
                     }
+                    crate::events::record_at(4, "PLAY declined: invalid negotiation state", None);
+                    ("503 Service Unavailable", "")
                 }
                 "OPTIONS" => ("200 OK", ""),
                 "DESCRIBE" => ("200 OK", description.as_str()),
@@ -398,7 +518,7 @@ impl Launches {
                 body.len()
             );
             s.sent = s.sent.checked_add(1)?;
-            return encrypt_record(&s.key, s.sent, b'H', reply.as_bytes());
+            return encrypt_record(&s.key, s.sent, b'H', reply.as_bytes()).map(Reply::Bytes);
         }
         None
     }
@@ -433,6 +553,48 @@ fn encrypt_record(key: &[u8; 16], count: u32, origin: u8, plain: &[u8]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A retired reservation or stopping host still returns an authenticated terminal response.
+    #[test]
+    fn cancelled_play_is_terminal_and_diagnostics_are_safe() {
+        let key = [19; 16];
+        let pending = Play {
+            alias: 12,
+            key,
+            counter: 3,
+            seq: 7,
+            started: Instant::now(),
+        };
+        for stopping in [false, true] {
+            let mut launches = Launches::default();
+            let std::task::Poll::Ready(Some(reply)) = pending.poll(&mut launches, stopping) else {
+                panic!("cancelled PLAY remained pending")
+            };
+            let body = decrypt_aead(
+                Cipher::aes_128_gcm(),
+                &key,
+                Some(&iv(3, b'H')),
+                &[],
+                &reply[24..],
+                &reply[8..24],
+            )
+            .unwrap();
+            assert_eq!(
+                body,
+                b"RTSP/1.0 503 Service Unavailable\r\nCSeq: 7\r\nContent-Length: 0\r\n\r\n"
+            );
+        }
+        assert_eq!(
+            play_cause(&io::Error::other(
+                "The selected render endpoint is unavailable."
+            )),
+            "selected render endpoint unavailable"
+        );
+        assert!(
+            !play_cause(&io::Error::other("private fixture detail"))
+                .contains("private fixture detail")
+        );
+    }
+
     /// Only complete numeric modes and recognized channel counts reach application processes.
     #[test]
     fn client_metadata_defaults_and_surround() {
@@ -475,7 +637,9 @@ mod tests {
         let mut bad = request.clone();
         bad[8] ^= 1;
         assert!(launches.reply(&bad).is_none());
-        let reply = launches.reply(&request).unwrap();
+        let Some(Reply::Bytes(reply)) = launches.reply(&request) else {
+            panic!("OPTIONS must be immediate")
+        };
         let plain = decrypt_aead(
             Cipher::aes_128_gcm(),
             &key,

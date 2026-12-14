@@ -1,6 +1,6 @@
 [package]
 name = "sunshine-host"
-version = "0.1.0-web-rc.11"
+version = "0.1.0-web-rc.12"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false

@@ -248,33 +248,13 @@ impl Streams {
     pub fn finished(&self) -> bool {
         self.worker.as_ref().is_some_and(|w| w.is_finished())
     }
-    /// Start the real capture pipelines before reporting PLAY success.
-    pub fn play(
-        &mut self,
-        session: Option<&str>,
-        app: &mut crate::managed_app::Managed,
-        key: [u8; 16],
-        keyid: u32,
-    ) -> io::Result<()> {
-        if session != Some(&self.id) || self.worker.is_some() {
-            return Err(invalid());
-        }
+    /// A PLAY reservation must refer to this negotiated session exactly once.
+    pub fn can_play(&self, session: Option<&str>) -> bool {
+        session == Some(&self.id) && self.worker.is_none() && self.format.is_some()
+    }
+    /// Start capture against the window just resolved from this reservation's owned process group.
+    pub fn play(&mut self, target: Target, key: [u8; 16], keyid: u32) -> io::Result<()> {
         let format = self.format.ok_or_else(invalid)?;
-        // A launcher may exit before its owned child creates its first window.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let target = loop {
-            match app.target() {
-                Ok(target) => break target,
-                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Err(e) => {
-                    super::events::record(
-                        "Owned application window did not become ready for playback",
-                        None,
-                    );
-                    return Err(e);
-                }
-            }
-        };
         let mut runtime = Runtime::new(self, format, target, key, keyid)?;
         let stop = self.stop.clone();
         self.worker = Some(thread::spawn(move || {
