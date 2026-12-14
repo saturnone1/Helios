@@ -76,6 +76,7 @@ pub fn settings(query: &str, windows: bool, locale: &crate::locale::Catalog) -> 
                     | "mouse"
                     | "sw_preset"
                     | "sw_tune"
+                    | "notify_pre_releases"
                     | "max_bitrate"
                     | "min_threads"
                     | "encoder"

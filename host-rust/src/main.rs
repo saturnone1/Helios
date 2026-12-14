@@ -22,6 +22,7 @@ mod pairing;
 mod preferences;
 mod preparation;
 mod profile;
+mod releases;
 mod streaming;
 mod target;
 mod text_clipboard;

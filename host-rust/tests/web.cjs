@@ -369,6 +369,49 @@ async function verifyCadence(exe) {
       await page.waitForTimeout(650);
       await login();
     };
+    const releases = path.join(root, "releases.json");
+    const published = (tag_name, prerelease) => ({
+      tag_name,
+      prerelease,
+      draft: false,
+    });
+    await fs.writeFile(
+      releases,
+      JSON.stringify([
+        published("0.2.0", false),
+        published("0.3.0-web-rc.1", true),
+      ])
+    );
+    const homeRelease = async (tag) => {
+      await page.goto(address + "/");
+      await page
+        .getByText("Local release catalog: " + tag, { exact: true })
+        .waitFor();
+    };
+    await homeRelease("0.2.0");
+    await page.goto(address + "/config");
+    await page.locator("#notify_pre_releases").check();
+    await page.getByRole("button", { name: "Save stream settings" }).click();
+    await homeRelease("0.2.0");
+    await page.goto(address + "/config");
+    await restart();
+    await homeRelease("0.3.0-web-rc.1");
+    await page.goto(address + "/config");
+    await page
+      .getByRole("button", { name: "Restore previous stream settings" })
+      .click();
+    await restart();
+    await homeRelease("0.2.0");
+    await fs.unlink(releases);
+    await page.goto(address + "/");
+    assert.equal(
+      await page.getByRole("heading", { name: "Release available" }).count(),
+      0
+    );
+    await page.goto(address + "/config");
+    console.log(
+      "PASS offline release notice, candidate opt-in, restart and rollback"
+    );
     if (process.env.SUNSHINE_TEST_NO_NV_QSV) {
       for (const [backend, key] of [
         ["nvenc", "nvenc_preset"],
@@ -1220,6 +1263,26 @@ async function verifyCadence(exe) {
         console.log(
           "PASS explicit unavailable WASAPI endpoint prevented capture, rollback restored the default route"
         );
+      }
+      if (process.env.SUNSHINE_TEST_EFFECT_RECEIVER) {
+        await require("./transport-effects.cjs")({
+          page,
+          address,
+          root,
+          target,
+          peer,
+          restart,
+        });
+      }
+      if (process.env.SUNSHINE_TEST_ENCODER_EFFECTS) {
+        await require("./encoder-effects.cjs")({
+          page,
+          address,
+          root,
+          target,
+          peer,
+          restart,
+        });
       }
       if (process.env.SUNSHINE_TEST_MEDIA_POLICY_CLIENT) {
         await require("./media-policy.cjs")({

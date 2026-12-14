@@ -689,7 +689,7 @@ impl Admin {
                             }
                         }
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            hardware,output_name:val("output_name").into(),fp16_sdr_gamma_encoded:f.contains_key("fp16_sdr_gamma_encoded"),locale:val("locale").into(),network:crate::network::Network{lan_encryption_mode:val("lan_encryption_mode").parse().unwrap_or(u8::MAX),port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,audio_sink:val("audio_sink").into(),external_audio:f.contains_key("external_audio"),stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            hardware,notify_pre_releases:f.contains_key("notify_pre_releases"),output_name:val("output_name").into(),fp16_sdr_gamma_encoded:f.contains_key("fp16_sdr_gamma_encoded"),locale:val("locale").into(),network:crate::network::Network{lan_encryption_mode:val("lan_encryption_mode").parse().unwrap_or(u8::MAX),port:val("port").parse().unwrap_or(u16::MAX),bind_address:val("bind_address").trim().into(),address_family:val("address_family").into()},key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,audio_sink:val("audio_sink").into(),external_audio:f.contains_key("external_audio"),stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -849,6 +849,25 @@ impl Admin {
                     esc(&self.name),
                     env!("CARGO_PKG_VERSION")
                 );
+                let previews = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .launches
+                    .media
+                    .notify_pre_releases;
+                match crate::releases::latest(&self.dir, previews) {
+                    Ok(Some(tag)) => {
+                        body += &format!(
+                            "<section><h2>Release available</h2><p>Local release catalog: {}</p></section>",
+                            esc(&tag)
+                        )
+                    }
+                    Err(_) => {
+                        body += "<p role=status>The local release catalog could not be read.</p>"
+                    }
+                    Ok(None) => (),
+                }
                 if !self.state.lock().unwrap().listeners.is_empty() {
                     body += "<p><a href='/pin'>Pair a device</a></p>";
                 }
@@ -1170,6 +1189,11 @@ impl Admin {
                         ),
                         ("keyboard", "Keyboard", "input"),
                         ("mouse", "Mouse", "input"),
+                        (
+                            "notify_pre_releases",
+                            "PreRelease Notifications",
+                            "notify_pre_releases",
+                        ),
                         ("sw_preset", "Software preset", "sw_preset"),
                         ("sw_tune", "Software tuning", "sw_tune"),
                         ("encoder", "Video encoder", "encoder"),
@@ -1296,6 +1320,15 @@ impl Admin {
                     },
                     saved.current.key_repeat_delay,
                     saved.current.key_repeat_frequency
+                );
+                general += &format!(
+                    "<label><input id=notify_pre_releases name=notify_pre_releases type=checkbox {}> {}</label><p>Include newer release candidates on Home when your administrator supplies releases.json in this profile.</p>",
+                    if saved.current.notify_pre_releases {
+                        "checked"
+                    } else {
+                        ""
+                    },
+                    setting_label("notify_pre_releases", "PreRelease Notifications")
                 );
                 if cfg!(windows) {
                     let mut sinks = std::collections::BTreeSet::new();
@@ -1507,7 +1540,7 @@ impl Admin {
                             "<details>"
                         },
                     );
-                    amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when AMD AMF is selected. Entropy coding applies to H.264. VBAQ and maximum access unit size apply to H.264 and HEVC.</p>");
+                    amd.push_str("<summary>AMD AMF encoder</summary><p>These settings apply when AMD AMF is selected. Entropy coding applies to H.264. VBAQ and maximum access unit size apply to H.264 and HEVC. AMF can exceed the requested access unit size on individual frames.</p>");
                     amd += &format!(
                         "<label>Constant-QP quantizer (0–51)<input id=qp type=number name=qp min=0 max=51 value={}></label><p>Applies when AMF rate control is cqp.</p>",
                         saved.current.qp

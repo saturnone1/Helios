@@ -260,12 +260,19 @@ impl Streams {
             return Err(invalid());
         }
         let format = self.format.ok_or_else(invalid)?;
-        let deadline = Instant::now() + Duration::from_secs(1);
+        // A launcher may exit before its owned child creates its first window.
+        let deadline = Instant::now() + Duration::from_secs(3);
         let target = loop {
             match app.target() {
                 Ok(target) => break target,
                 Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    super::events::record(
+                        "Owned application window did not become ready for playback",
+                        None,
+                    );
+                    return Err(e);
+                }
             }
         };
         let mut runtime = Runtime::new(self, format, target, key, keyid)?;

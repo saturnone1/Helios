@@ -23,6 +23,8 @@ pub const TUNES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Media {
+    /// Include release candidates from the operator-provided offline release catalog.
+    pub notify_pre_releases: bool,
     #[serde(flatten)]
     pub hardware: crate::hardware::Hardware,
     pub locale: String,
@@ -174,6 +176,7 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             network: Default::default(),
+            notify_pre_releases: false,
             hardware: Default::default(),
             locale: "en".into(),
             min_log_level: 2,

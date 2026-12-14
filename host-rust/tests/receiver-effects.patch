@@ -1,0 +1,52 @@
+--- a/native-client/src/media.rs
++++ b/native-client/src/media.rs
+@@ -216,11 +216,23 @@
+             .store(true, std::sync::atomic::Ordering::Release);
+     }
+     let flags = std::env::var("SUN105_MEDIA_FLAGS").ok().and_then(|s| s.parse::<u8>().ok()).unwrap_or(7);
++    let effect = std::env::var("SUN105_MEASURE").unwrap_or_default();
++    let mut input_sent = false;
++    let mut max_udp = 0;
++    let mut measured = start;
++    let mut last_ping_sent = start;
+     while match sink {
+         Sink::Files(_) => start.elapsed() < Duration::from_secs(5),
+         Sink::Live(s) => !s.stop.load(std::sync::atomic::Ordering::Acquire),
+     } {
+         control.tick()?;
++        if effect == "input" && !input_sent && frames > 0 {
++            use crate::input::Input;
++            for event in [Input::Key(65, true), Input::Key(65, false), Input::Button(1, true), Input::Button(1, false)] {
++                control.event(event)?;
++            }
++            input_sent = true;
++        }
+         if (frame.lost || live.as_ref().is_some_and(|out| out.needs_idr))
+             && last_idr.elapsed() > Duration::from_millis(500)
+         {
+@@ -250,7 +262,8 @@
+         if last_media.elapsed() > timeout {
+             return Err("media stalled".into());
+         }
+-        if Instant::now() >= next {
++        if Instant::now() >= next && (effect != "pause-pings" || start.elapsed() < Duration::from_millis(1600)) {
++            last_ping_sent = Instant::now();
+             ping += 1u32;
+             for (s, token) in [&audio, &video] {
+                 s.send(&[token.as_slice(), &ping.to_be_bytes()].concat())?;
+@@ -266,6 +279,15 @@
+             };
+             idle = false;
+             let bytes = &packet[..n];
++            if kind == 1 && !effect.is_empty() {
++                max_udp = max_udp.max(n);
++                if measured.elapsed() >= Duration::from_millis(25) {
++                    if let Sink::Files(dir) = sink {
++                        std::fs::write(dir.join("metrics.txt"), format!("{} {} {}", max_udp, start.elapsed().as_millis(), last_ping_sent.elapsed().as_millis()))?;
++                    }
++                    measured = Instant::now();
++                }
++            }
+             if kind == 1 && n > 32 {
+                 let data = if flags & 2 == 0 { bytes.to_vec() } else { decrypt_aead(
+                     Cipher::aes_128_gcm(),

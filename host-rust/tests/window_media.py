@@ -15,6 +15,9 @@ import tempfile
 def target(root):
     import tkinter as tk
 
+    if (root / "slow-window").exists():
+        import time
+        time.sleep(1.25)
     display_test = (root / "monitor-pattern").exists()
     if display_test:
         ctypes.windll.user32.SetProcessDPIAware()
@@ -110,6 +113,9 @@ def target(root):
         ):
             with (root / "target-events.txt").open("a") as log:
                 log.write(f"{message}\\n")
+        if message in (0x100, 0x101, 0x201, 0x202) and (root / "measure-owned-input").exists():
+            with (root / "owned-input.txt").open("a", encoding="ascii") as log:
+                log.write(f"{message} {int(wparam)}\n")
         if (message, wparam, lparam) in ((0x100, 65, 1), (0x201, 1, 65537)):
             print(f"target {message}", flush=True)
         return ui.CallWindowProcW(original, window, message, wparam, lparam)

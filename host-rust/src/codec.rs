@@ -41,6 +41,10 @@ impl Codec {
             {
                 continue;
             }
+            // AMF can retain CABAC in the high profile even with an explicit CAVLC request.
+            if key == "amd_coder" && value == "cavlc" {
+                cmd.args(["-profile", "constrained_baseline"]);
+            }
             let (flag, arg) = crate::preferences::amd_option(key, value)
                 .ok_or_else(|| io::Error::other("Invalid AMF option"))?;
             cmd.arg(format!("-{flag}")).arg(arg);
@@ -215,3 +219,6 @@ fn trial(codec: Codec, media: &Media, slow_hevc: bool) -> io::Result<bool> {
             .recv(&mut packet)
             .is_ok_and(|n| n > 12 && packet[0] == 0x80 && packet[1] & 127 == 96))
 }
+
+#[cfg(all(windows, test))]
+mod amf_tests;

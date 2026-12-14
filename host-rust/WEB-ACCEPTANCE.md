@@ -267,3 +267,66 @@ The staged payload is at `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc
 The test-only receiver source is archived next to the stage as `media-receiver-source.zip` (SHA-256 `60F7A3B60277D0C9CDF6D06718951730DFFEE14D61A2A8325FA0B3276FF28BB3`). The receiver executable used for staged verification has SHA-256 `D03432F7150700F23CE1431DD78909A423BD9B978C2EC88ECFC4368C7B5F75DC`. Its file sink selects encryption flags and checks SDP before decoding either track. For newer local Moonlight sources, the corresponding fixture patch applies to revision `17eb7200`. Set `SUNSHINE_TEST_MEDIA_POLICY_CLIENT` and `SUNSHINE_TEST_CODEC_CLIENT` to the fixture receiver and retain the ordinary `SUNSHINE_TEST_CLIENT` for enrollment and IPv6 streaming. [Fixture patch](tests/media-policy-file-sink.patch)
 
 The staged AMD AMF browser run measured 30/79/145/208 before FP16, 1/17/71/163 with FP16, and 30/79/145/208 after rollback. The launcher delivered the recovery URL with the streaming port occupied and exited after authenticated shutdown. The Qt client listed the imported test host and failed after revocation. The staged browser also passed two pending PIN requests, stale denial, paired IPv6 streaming, grants and expiry, and keyboard navigation. The screenshots are in the stage directory alongside the manifest.
+
+## Candidate 0.1.0-web-rc.11
+
+**49 of 104 baseline settings have a Rust-backed control exercised on the Windows fixture.** The new row is offline prerelease notifications. Of the 55 outside this count, six NVENC and three Quick Sync controls still need a positive physical encode, two audio-routing controls still need a dedicated endpoint and signal-isolation test, and 44 lack a verified working control. The existing per-key dependencies cover the remaining rows. [Control trace](WEB-CONTROL-TRACE.md)
+
+### Offline release notifications
+
+The authenticated Home page reads an optional `releases.json` from the private profile. It accepts the release-list fields `tag_name`, `prerelease` and `draft`. Supported Rust release tags are `X.Y.Z` and `X.Y.Z-web-rc.N`, each optionally prefixed with `v`. The host skips drafts and versions at or below the running build. The setting defaults to off, as in the customized legacy profile. With a catalog containing stable 0.2.0 and candidate 0.3.0-web-rc.1, the browser saw the stable version, saved candidate notifications, still saw the stable version before restart, then saw the candidate after restart. Restoring the previous settings restored the stable notice. Removing the catalog removed the notice. This covers the local operator-supplied source only. Online release retrieval and OS notifications remain outside this evidence.
+
+### Individual AMD effects
+
+The fixture ran the production Rust AMF option builder on the physical Radeon RX 7900 XTX with the staged FFmpeg. Each run encoded the same 72 generated 640×360 YUV frames at 30 fps. It changed one preference and measured the H.264 coded slices, excluding metadata. A repeated baseline matched byte-for-byte. These measurements cover encoder output for this workload. They do not establish latency, perceptual quality, HRD conformance or behavior on other GPUs.
+
+| Change from the baseline | Coded slice bytes | Largest slice in bytes |
+|---|---:|---:|
+| Baseline, CBR, ultralowlatency | 544889 | 152430 |
+| Usage to transcoding | 489158 | 152433 |
+| Rate control to CQP | 1395841 | 131366 |
+| Enable HRD enforcement | 305600 | 19456 |
+| Set max AU target to 32000 bits | 481851 | 136264 |
+| Enable preanalysis | 545025 | 152472 |
+| Enable VBAQ | 504863 | 148090 |
+
+AMF changed the output when given a maximum access-unit size but exceeded the requested 4000 bytes on this scene. The browser now explains this limitation. The historical supported count includes this partial control. The reference output and complete SHA-256 of each set of slices are in `amf-effects.json` next to the stage.
+
+### Paired encoder checks
+
+All 16 rows previously marked as missing an individual measurement now have an observed effect. Ten were measured through browser settings, restart and paired capture. Six were measured directly on the physical AMD encoder with the same option builder as the host.
+
+The software encoder embedded its active configuration in H.264 SEI. Lowering the cap from 1500 to 750 kbit/s changed the encoded bitrate parameter. Increasing threads from 1 to 3 changed the encoder thread count. Switching ultrafast to veryfast raised subme from 0 to 2 and enabled CABAC. At veryfast, switching zerolatency to fastdecode disabled CABAC and deblocking. Restoring the initial settings reproduced the original measured parameters. Both the software and AMD recordings decoded.
+
+The previous AMF path submitted the CAVLC option but still emitted CABAC on this device. With the corrected constrained-baseline profile, the paired AMD stream carried an H.264 PPS entropy coding flag of 0 for CAVLC and 1 for CABAC. The control trace records the narrower measurement for each row.
+
+### Paired input and transport
+
+A paired receiver sent one A press/release and one left click directly through the normal client API. With the keyboard and mouse enabled, the owned fixture window observed key 65 and both mouse transitions. The keybinding mapped both key transitions to 66. Disabling keyboard suppressed the keys while preserving the clicks. Disabling mouse suppressed the clicks while preserving the keys. A delayed-start fixture took 1.25 seconds before creating its window and still streamed. The host now waits up to three seconds for an owned window before recording startup failure.
+
+The same receiver measured 1048-byte encrypted video UDP payloads with packet size 1000 and 848-byte payloads with packet size 800. When it paused both media heartbeats, the last video arrived 1072 ms after the last ping at the 1100 ms setting, and 2278 ms at the 2300 ms setting. Each change went through the authenticated browser, a save and host restart. The receiver timestamp resolution was 25 ms plus the video frame interval. The per-run measurements are in `transport-effects.json`.
+
+### Reproduction
+
+Run `cargo test --locked --offline` using the repository Windows build environment. For the explicit device measurement set `SUNSHINE_FFMPEG` to the staged executable and run `cargo test --locked --offline individual_amf_effects -- --ignored --nocapture`. The ordinary suite passed 36 tests. It skips the explicit AMD comparison and one pre-existing fixture test. The AMD comparison passed when invoked separately. Clippy passed with warnings denied.
+
+The paired browser runner is `tests/web.cjs`. Set `SUNSHINE_TEST_ENCODER_EFFECTS=1` to inspect H.264 SEI and PPS fields, and `SUNSHINE_TEST_AMF=1` on a compatible Windows fixture. Set `SUNSHINE_TEST_EFFECT_RECEIVER` to the test receiver built from the RC.10 archived receiver source with `tests/receiver-effects.patch` applied. The test receiver SHA-256 is `F3159EFFE44E7AB0FEB58E2752B2E40B335677FDF8B15F7B573CBBB73AD857BB`. Its probes use the normal paired input interface, record video datagram lengths and pause the media heartbeat to measure expiry. Input observation is restricted to the launched fixture window. Use the ordinary Rust client for unmodified H.264 capture and listing.
+
+### Remaining implementation scope
+
+The 44 open rows comprise five session-hosting settings, one system tray setting, nine gamepad or pen/touch settings, two virtual-audio or driver controls, ten display-reconfiguration settings, four network-origin or routing settings, three NVIDIA system-policy settings, three macOS VideoToolbox settings and seven Linux VAAPI/Vulkan settings. A tray lifecycle can be developed against an isolated shell. A second explicitly trusted loopback origin can exercise the CSRF contract once the product defines the additional origin boundary. UPnP and WAN routing require a private gateway fixture. Display topology, sign-in services, driver policy and virtual devices need separate disposable environments. These rows remain open independently of the nine wired NVENC/Quick Sync and two wired audio routes.
+
+### Distribution
+
+Stage directory: `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.11`. The adjacent manifest lists 17 files beneath `payload`. Independent RC.11 installation and rollback remain pending.
+
+| Artifact | SHA-256 |
+|---|---|
+| Sunshine-Operator.exe | 21280C4E81A05693A568111385AAAC6954BBC6B5A456FA02E074F2C7396CF357 |
+| sunshine-host.exe | 078EC2BFA5904701EE94A2E807FD60438C7981FF34481E2914CF8677EF322EDF |
+| SHA256SUMS | 472C707455D70D3ED0BADF34E0AB1F7B5DE7553718DC0EEECC29243416643900 |
+| amf-effects.json | CDBFC5B0281CA21812A6A982FDA10F0A8C9A3133A8F6906416B06B1E96FD77AD |
+| transport-effects.json | 34D2375095C41DB2B52CF333A499A2133CD3A81F6EEE6A0AAECF1BB8094568E0 |
+| encoder-effects.json | 6FEF6B433E579DEEA472D970B5E303D4747BDB6EF3C3C45C9E2493A8AD2AAA64 |
+
+The final staged launcher run passed cold-start recovery, local Qt application listing and revocation, the ten paired effect measurements, paired HEVC and AV1 decoding, IPv6 capture, scoped grants and expiry, stale enrollment refusal and authenticated shutdown. The expected absent-audio-endpoint failure and the recovered default route also passed. The suite verified focus and 390- and 1280-pixel layouts. It left the physical NVIDIA, Intel and dedicated audio endpoint requirements open.
