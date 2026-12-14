@@ -28,6 +28,8 @@ mod windows {
             param: isize,
         ) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn MapVirtualKeyExW(code: u32, kind: u32, layout: isize) -> u32;
+        fn GetKeyboardLayout(thread: u32) -> isize;
         fn GetForegroundWindow() -> isize;
         fn WindowFromPoint(point: Point) -> isize;
         fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
@@ -106,21 +108,41 @@ mod windows {
             }
             Ok(t)
         }
-        /// Deliver supported key/button transitions to this window after rechecking ownership.
-        pub fn deliver(self, event: Input) -> io::Result<()> {
+        /// Ask only the still-owned top-level window to close.
+        pub fn request_close(self) {
             let mut owner = 0;
             unsafe {
                 GetWindowThreadProcessId(self.window as isize, &mut owner);
+                if owner == self.pid {
+                    PostMessageW(self.window as isize, 0x10, 0, 0);
+                }
             }
+        }
+        /// Deliver supported key/button transitions to this window after rechecking ownership.
+        pub fn deliver(self, event: Input, native_scans: bool) -> io::Result<()> {
+            let mut owner = 0;
+            let thread = unsafe { GetWindowThreadProcessId(self.window as isize, &mut owner) };
             if owner != self.pid {
                 return Err(io::Error::other("target owner changed"));
             }
             let (msg, key, data) = match event {
-                Input::Key(k, pressed) => (
-                    if pressed { 0x100 } else { 0x101 },
-                    usize::from(k),
-                    if pressed { 1 } else { 0xc0000001u32 as isize },
-                ),
+                Input::Key(k, pressed) => {
+                    let mut bits = if pressed { 1 } else { 0xc0000001u32 };
+                    if native_scans {
+                        // MAPVK_VK_TO_VSC_EX yields the target layout's scan byte and E0/E1 prefix.
+                        let scan =
+                            unsafe { MapVirtualKeyExW(k.into(), 4, GetKeyboardLayout(thread)) };
+                        bits |= (scan & 255) << 16;
+                        if scan >> 8 == 0xe0 {
+                            bits |= 1 << 24;
+                        }
+                    }
+                    (
+                        if pressed { 0x100 } else { 0x101 },
+                        usize::from(k),
+                        bits as isize,
+                    )
+                }
                 Input::Position(x, y, w, h) => {
                     let mut rect = [0; 4];
                     if unsafe { GetClientRect(self.window as isize, &mut rect) } == 0 {
@@ -199,7 +221,7 @@ impl Target {
         Ok(Self { pid, window })
     }
     /// Send the transition directly to the PID-selected private X window.
-    pub fn deliver(self, event: Input) -> io::Result<()> {
+    pub fn deliver(self, event: Input, _native_scans: bool) -> io::Result<()> {
         if Self::resolve(self.pid)?.window != self.window {
             return Err(io::Error::other("target changed"));
         }

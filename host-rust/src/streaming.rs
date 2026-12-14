@@ -178,7 +178,7 @@ impl Streams {
     pub fn play(
         &mut self,
         session: Option<&str>,
-        pid: u32,
+        app: &mut crate::managed_app::Managed,
         key: [u8; 16],
         keyid: u32,
     ) -> io::Result<()> {
@@ -188,7 +188,7 @@ impl Streams {
         let format = self.format.ok_or_else(invalid)?;
         let deadline = Instant::now() + Duration::from_secs(1);
         let target = loop {
-            match Target::resolve(pid) {
+            match app.target() {
                 Ok(target) => break target,
                 Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
                 Err(e) => return Err(e),
@@ -286,14 +286,21 @@ fn producers(
         );
         let mut acquisition = Command::new(&ffmpeg);
         let guarded = monitor.is_some() && env::var_os("SUNSHINE_TEST_PATTERN_ONLY").is_some();
-        let capture = if guarded {
+        let paced = media.minimum_fps_target > 0.;
+        if paced && monitor.is_some() {
+            return Err(io::Error::other(
+                "Minimum frame rate requires an owned window capture.",
+            ));
+        }
+        let capture = if guarded || paced {
             &mut acquisition
         } else {
             &mut video
         };
+        let adapter = crate::preferences::adapter_index(&media.adapter_name)?;
         capture.args([
             "-init_hw_device",
-            "d3d11va=scope:0",
+            &format!("d3d11va=scope:{adapter}"),
             "-filter_hw_device",
             "scope",
             "-filter_complex_threads",
@@ -301,7 +308,13 @@ fn producers(
             "-filter_complex",
             &graph,
         ]);
-        if guarded {
+        if !media.adapter_name.is_empty() {
+            super::events::record(
+                &format!("WGC capture adapter {adapter}: {}", media.adapter_name),
+                None,
+            );
+        }
+        if guarded || paced {
             acquisition
                 .args([
                     "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1",
@@ -311,14 +324,23 @@ fn producers(
                 .stderr(Stdio::null());
             children.0.push(acquisition.spawn()?);
             let reader = children.0.last_mut().unwrap().stdout.take().unwrap();
-            let gate = env::current_exe()?.with_file_name("pattern-gate.exe");
-            children.0.push(
-                Command::new(gate)
-                    .args([format.width.to_string(), format.height.to_string()])
-                    .stdin(reader)
-                    .stdout(Stdio::piped())
-                    .spawn()?,
-            );
+            let mut filter = if guarded {
+                Command::new(env::current_exe()?.with_file_name("pattern-gate.exe"))
+            } else {
+                let mut cmd = Command::new(env::current_exe()?);
+                cmd.arg("--window-frame-pacer");
+                cmd
+            };
+            filter.args([format.width.to_string(), format.height.to_string()]);
+            if paced {
+                let hz = media.minimum_fps_target.min(f64::from(format.fps));
+                filter.arg(hz.to_string());
+                super::events::record(&format!("Owned window minimum cadence {hz} fps"), None);
+                video.args(["-use_wallclock_as_timestamps", "1"]);
+            }
+            children
+                .0
+                .push(filter.stdin(reader).stdout(Stdio::piped()).spawn()?);
             video
                 .stdin(children.0.last_mut().unwrap().stdout.take().unwrap())
                 .args([
@@ -528,7 +550,7 @@ impl FocusInput {
 impl Drop for Runtime {
     fn drop(&mut self) {
         if let Some(held) = &mut self.monitor_input {
-            let _ = held.release(|e| self.target.deliver(e));
+            let _ = held.release(|e| self.target.deliver(e, self.media.always_send_scancodes));
         }
     }
 }
@@ -684,7 +706,7 @@ impl Runtime {
             {
                 repeat.0 = None;
                 wheel.0 = [0; 2];
-                held.release(|e| self.target.deliver(e))?;
+                held.release(|e| self.target.deliver(e, self.media.always_send_scancodes))?;
             }
             for child in &mut self.children.0 {
                 if child.try_wait()?.is_some() {
@@ -723,16 +745,20 @@ impl Runtime {
                                         Instant::now(),
                                         self.media.key_repeat_delay,
                                     );
-                                    held.send(event, |e| self.target.deliver(e))?;
+                                    held.send(event, |e| {
+                                        self.target.deliver(e, self.media.always_send_scancodes)
+                                    })?;
                                 }
                             } else {
                                 repeat.observe(event, Instant::now(), self.media.key_repeat_delay);
-                                self.target.deliver(event)?;
+                                self.target
+                                    .deliver(event, self.media.always_send_scancodes)?;
                             }
                             #[cfg(not(windows))]
                             {
                                 repeat.observe(event, Instant::now(), self.media.key_repeat_delay);
-                                self.target.deliver(event)?;
+                                self.target
+                                    .deliver(event, self.media.always_send_scancodes)?;
                             }
                         }
                     }
@@ -740,7 +766,8 @@ impl Runtime {
                 }
             }
             if let Some(event) = repeat.due(Instant::now(), self.media.key_repeat_frequency) {
-                self.target.deliver(event)?;
+                self.target
+                    .deliver(event, self.media.always_send_scancodes)?;
             }
             for i in 0..2 {
                 if i == 0 && !self.media.stream_audio {
@@ -883,10 +910,27 @@ mod focus_tests {
                 window: hwnd as usize,
             };
             target
-                .deliver(wheel.translate(Input::Wheel(-37, true), true).unwrap())
+                .deliver(
+                    wheel.translate(Input::Wheel(-37, true), true).unwrap(),
+                    false,
+                )
                 .unwrap();
             let mut msg = std::mem::zeroed();
             let received = PeekMessageW(&mut msg, hwnd, WM_MOUSEHWHEEL, WM_MOUSEHWHEEL, PM_REMOVE);
+            target.deliver(Input::Key(0x6f, true), true).unwrap();
+            let mut key = std::mem::zeroed();
+            assert_ne!(
+                PeekMessageW(&mut key, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE),
+                0
+            );
+            assert_ne!(key.lParam & 0xff0000, 0);
+            assert_ne!(key.lParam & (1 << 24), 0);
+            target.deliver(Input::Key(0x6f, false), false).unwrap();
+            assert_ne!(
+                PeekMessageW(&mut key, hwnd, WM_KEYUP, WM_KEYUP, PM_REMOVE),
+                0
+            );
+            assert_eq!(key.lParam & 0xff0000, 0);
             DestroyWindow(hwnd);
             assert_ne!(received, 0);
             assert_eq!((msg.wParam >> 16) as i16, -37);

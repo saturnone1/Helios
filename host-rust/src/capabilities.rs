@@ -80,7 +80,12 @@ pub fn settings(query: &str, windows: bool) -> String {
                     | "global_prep_cmd"
                     | "key_rightalt_to_key_win"
             ) || (windows
-                && (group.id == "amd" || key == "qp" || key == "high_resolution_scrolling"))
+                && (group.id == "amd"
+                    || key == "qp"
+                    || key == "high_resolution_scrolling"
+                    || key == "adapter_name"
+                    || key == "minimum_fps_target"
+                    || key == "always_send_scancodes"))
             {
                 continue;
             }

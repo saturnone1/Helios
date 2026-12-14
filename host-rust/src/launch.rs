@@ -9,12 +9,13 @@ use std::{
 
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
-    _prepared: crate::preparation::Prepared,
+    app: Option<(crate::managed_app::Managed, crate::preparation::Prepared)>,
+    retired: Retired,
     alias: u64,
     transfers: std::sync::Arc<std::sync::Mutex<crate::transfer::Transfers>>,
     owner: [u8; 32],
     key: [u8; 16],
-    child: Child,
+
     streams: crate::streaming::Streams,
     keyid: u32,
     expires: Instant,
@@ -26,8 +27,20 @@ impl Drop for Session {
         self.streams
             .stop
             .store(true, std::sync::atomic::Ordering::Release);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some((mut app, prepared)) = self.app.take() {
+            if app.has_grace() {
+                self.retired
+                    .lock()
+                    .unwrap()
+                    .push(std::thread::spawn(move || {
+                        app.close();
+                        drop(prepared);
+                    }));
+            } else {
+                app.close();
+                drop(prepared);
+            }
+        }
     }
 }
 /// Companion processes are detached from their streaming session and owned until host shutdown.
@@ -41,6 +54,7 @@ impl Drop for Companions {
         }
     }
 }
+type Retired = std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>;
 /// Only the local operator selects an executable and its arguments.
 #[derive(Default)]
 pub struct Launches {
@@ -51,17 +65,29 @@ pub struct Launches {
     sessions: Vec<Session>,
     companions: Companions,
     used: HashSet<[u8; 32]>,
+    retired: Retired,
+}
+impl Drop for Launches {
+    fn drop(&mut self) {
+        self.sessions.clear();
+        for worker in self.retired.lock().unwrap().drain(..) {
+            let _ = worker.join();
+        }
+    }
 }
 impl Launches {
     /// Release expired reservations and exited children.
     pub fn reap(&mut self) {
+        self.retired.lock().unwrap().retain(|w| !w.is_finished());
         self.companions
             .0
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         self.sessions.retain_mut(|s| {
             (s.streams.playing() || s.expires > Instant::now())
                 && !s.streams.finished()
-                && matches!(s.child.try_wait(), Ok(None))
+                && s.app
+                    .as_mut()
+                    .is_some_and(|(app, _)| app.running().unwrap_or(false))
         });
     }
     /// Stop the owned application processes and revoke their session grants.
@@ -95,7 +121,10 @@ impl Launches {
             .ok_or(io::Error::other("invalid key"))?;
         let fingerprint = openssl::sha::sha256(&key);
         self.reap();
-        if self.sessions.len() >= 4 || self.used.len() >= 65536 || self.used.contains(&fingerprint)
+        if !self.retired.lock().unwrap().is_empty()
+            || self.sessions.len() >= 4
+            || self.used.len() >= 65536
+            || self.used.contains(&fingerprint)
         {
             return Err(io::Error::other("reservation unavailable"));
         }
@@ -147,12 +176,8 @@ impl Launches {
             }
             pending.0.push(cmd.spawn()?);
         }
-        let child = command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()?;
+        let child =
+            crate::managed_app::Managed::spawn(command, program, args, stdout, stderr, app)?;
         self.companions.0.append(&mut pending.0);
         self.used.insert(fingerprint);
         if self.console {
@@ -160,7 +185,8 @@ impl Launches {
         }
         static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.sessions.push(Session {
-            _prepared: prepared,
+            app: Some((child, prepared)),
+            retired: self.retired.clone(),
             alias: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             transfers: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::transfer::Transfers::for_stream(streams.stop.clone()),
@@ -169,7 +195,6 @@ impl Launches {
             streams,
             keyid,
             key,
-            child,
             expires: Instant::now() + Duration::from_secs(30),
             received: None,
             sent: 0,
@@ -285,7 +310,7 @@ impl Launches {
                 }
                 "PLAY" => {
                     if s.streams
-                        .play(session, s.child.id(), s.key, s.keyid)
+                        .play(session, &mut s.app.as_mut().unwrap().0, s.key, s.keyid)
                         .is_ok()
                     {
                         ("200 OK", "")
@@ -348,17 +373,15 @@ mod tests {
     /// Verify routing by key, rejection of forgery and replay, and direction-specific reply decryption.
     #[test]
     fn encrypted_exchange() {
-        let mut launches = Launches {
-            catalog: crate::catalog::Catalog::open(
-                std::path::Path::new("unused-test-directory"),
-                &[
-                    std::env::current_exe().unwrap().to_str().unwrap().into(),
-                    "--list".into(),
-                ],
-            )
-            .unwrap(),
-            ..Default::default()
-        };
+        let mut launches = Launches::default();
+        launches.catalog = crate::catalog::Catalog::open(
+            std::path::Path::new("unused-test-directory"),
+            &[
+                std::env::current_exe().unwrap().to_str().unwrap().into(),
+                "--list".into(),
+            ],
+        )
+        .unwrap();
         let key = [3; 16];
         let route = (
             std::net::Ipv4Addr::LOCALHOST.into(),

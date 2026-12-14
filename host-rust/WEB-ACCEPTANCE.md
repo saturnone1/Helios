@@ -36,7 +36,7 @@ The Rust implementation uses HTML forms rendered in the host. The Windows wrappe
 
 The attached browser fixture is `tests/web.cjs`. It takes the host executable and optional screenshot directory. Set PLAYWRIGHT_CORE and BROWSER_EXE for a local browser. The protocol and live-grant checks require SUNSHINE_TEST_CLIENT, SUNSHINE_TEST_PYTHON, SUNSHINE_FFMPEG and the matching capture helpers beside the host. The fixture selects four free loopback ports and removes its temporary profiles. Screenshots use synthetic device names and are captured before any PIN is entered.
 
-## RC.4 legacy option inventory
+## RC.5 legacy option inventory
 
 [Per-control editor, configuration parser, consumer and verification status](WEB-CONTROL-TRACE.md).
 
@@ -45,8 +45,8 @@ Source: `src_assets/common/assets/web/configs/config_tabs.json`. The rows below 
 | Group | Keys backed by Rust browser edits | Outstanding legacy keys |
 |---|---|---|
 | general | `sunshine_name`, `global_prep_cmd`, `min_log_level` | `locale`, `session_host_prelogin`, `session_host_poll_ms`, `session_host_retry_ms`, `session_host_stop_ms`, `session_host_seat`, `notify_pre_releases`, `system_tray` |
-| input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win`, `high_resolution_scrolling` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `always_send_scancodes`, `native_pen_touch` |
-| av | `max_bitrate`, `stream_audio` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `adapter_name`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping`, `minimum_fps_target` |
+| input | `keyboard`, `mouse`, `keybindings`, `key_repeat_delay`, `key_repeat_frequency`, `key_rightalt_to_key_win`, `high_resolution_scrolling`, `always_send_scancodes` | `controller`, `gamepad_driver`, `gamepad`, `ds4_back_as_touchpad_click`, `motion_as_ds4`, `touchpad_as_ds4`, `virtualhid_randomize_mac`, `back_button_timeout`, `native_pen_touch` |
+| av | `max_bitrate`, `stream_audio`, `adapter_name`, `minimum_fps_target` | `audio_sink`, `virtual_sink`, `install_steam_audio_drivers`, `external_audio`, `output_name`, `dd_configuration_option`, `dd_resolution_option`, `dd_manual_resolution`, `dd_refresh_rate_option`, `dd_manual_refresh_rate`, `dd_hdr_option`, `dd_wa_hdr_toggle_delay`, `dd_config_revert_delay`, `dd_config_revert_on_disconnect`, `dd_mode_remapping` |
 | network | `ping_timeout`, `packetsize`, `external_ip` | `upnp`, `address_family`, `bind_address`, `port`, `origin_web_ui_allowed`, `csrf_allowed_origins`, `lan_encryption_mode`, `wan_encryption_mode` |
 | files | `file_apps`, `log_path`, `credentials_file`, `cert`, `pkey`, `file_state` | — |
 | advanced | `min_threads`, `encoder`, `fec_percentage`, `qp` | `hevc_mode`, `av1_mode`, `capture`, `fp16_sdr_gamma_encoded` |
@@ -122,3 +122,28 @@ Staging directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.4`.
 | payload/Sunshine-Operator.exe | 163D5D992B7D0533E63564ADBF95C805AF1635055D36740571C7857E544766EE |
 | payload/sunshine-host.exe | 6CB64BFE8065A2EC402366D3275A9E5C6E643E2876871615F79A0EAD8273CDE2 |
 | SHA256SUMS | 714CEC9D3EEB199BEFB54D4E78AFEB3C7A7B090AEA4C8E66552E8CCC37431A64 |
+
+## Candidate 0.1.0-web-rc.5
+
+**38 of 104 baseline settings** have a Rust-backed control on Windows. The current control trace identifies the remaining 66. RC.5 also restores three Windows application lifecycle controls and adds local catalog cover reuse. Independent RC.4 installer verification was underway at dispatch. RC.5 installation and rollback require separate verification.
+
+| Workflow | Evidence | Boundary |
+|---|---|---|
+| Wait for all application processes | A browser-defined Python launcher started a separate window process and exited with code 7. The paired client listed the application and captured the descendant's window and audio. | An unnamed Windows job owns the launcher and its descendants. Its trusted gate starts the configured executable only after the job assignment. The host checks and pins the selected window owner. |
+| Automatic launcher handoff | With wait-all disabled, another paired launch continued after a successful, short-lived launcher exited, and produced video from its descendant. | The five-second interval is measured by the launcher gate. Only windows of surviving job members are eligible. Handoff to an independently running application remains unavailable. |
+| Graceful exit and timeout | A cooperative window recorded its close request. A second window recorded the request and deliberately ignored it. The test verified the second process exited after the two-second grace period, before cleanup completed. | A bounded worker handles close and preparation cleanup. The host waits for cleanup before accepting a new launch. Windows supports 0–30 seconds. Linux process-group behavior remains unverified and those controls are withheld there. |
+| Local catalog covers | The browser uploaded a PNG, removed its source file, assigned the saved cover to another application, decoded it from the new application route and removed it. A stale removal returned 409. | Uploaded content is profile-scoped and versioned with the application catalog. The baseline Apps.vue searchCovers function at line 615 returns an empty array. Online lookup has no functioning source in this checkout. |
+| Capture adapter and minimum cadence | The browser selected a DXGI hardware adapter. The Rust host resolved the selected name to a D3D11 device index and logged it during real paired capture. The browser set 12 fps and a separate raw-pipe fixture verified byte-identical repeats with one supplied frame, elapsed cadence and EOF. | Applies to Windows.Graphics.Capture of an owned window. The positive minimum does not apply to monitor fixtures. No monitor, adapter policy, display mode or driver was changed. |
+| Keyboard scan codes | The browser saved, restarted and restored the native scan-code setting. A Win32 message-only window received an extended scan code for keypad divide when enabled and no scan-code bits when disabled. | The selected keyboard layout determines availability. Some virtual keys have no mapping. Physical hardware and virtual HID remain unverified. |
+
+New Windows application drafts use the legacy defaults of wait-all enabled, automatic handoff enabled, and a five-second graceful-exit timeout. Existing catalog rows without lifetime fields retain the preceding immediate-exit behavior. Existing profile and account formats remain compatible.
+
+The software H.264 and staged AMD AMF browser suites exercised enrollment, two pending PINs, stale denial, scoped grants, device revocation, configuration restart and restore, 390px and desktop layout and keyboard focus. Screenshots are in the stage directory. Platform and hardware requirements for the other rows remain in [the per-setting trace](WEB-CONTROL-TRACE.md). Process-group selection of a replacement window after active capture has already started, production installer behavior, Linux/macOS lifecycle and elevated execution remain unverified.
+
+Stage directory is `C:/Users/taewon/orca/artifacts/sun105-web/0.1.0-web-rc.5`. The payload uses the existing browser-first launcher and loopback port group.
+
+| Artifact | SHA-256 |
+|---|---|
+| payload/Sunshine-Operator.exe | D9EAC2AA94961D4082F9C174ECBAF43D14A9DBDC9958FC3013CC8B9CD5AE8885 |
+| payload/sunshine-host.exe | 051E0D17B4E2155C4D38D423E8FF6836E9DCEF35479B1532E65ECD4EA94FB94E |
+| SHA256SUMS | 6CD7492E01038F7BBDB7E6CA1462121E1230764C47418E811F593039AECB3BCE |

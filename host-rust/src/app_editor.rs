@@ -18,6 +18,9 @@ const DRAFT_KEYS: &[&str] = &[
     "cover",
     "detached",
     "exclude_global",
+    "wait_all",
+    "auto_detach",
+    "exit_timeout",
     "prepare",
     "undo",
 ];
@@ -56,6 +59,12 @@ pub fn draft(id: Option<u32>, revision: u64, app: &App) -> Fields {
     if let Some(id) = id {
         f.insert("id".into(), id.to_string());
     }
+    for (key, enabled) in [("wait_all", app.wait_all), ("auto_detach", app.auto_detach)] {
+        if enabled {
+            f.insert(key.into(), "on".into());
+        }
+    }
+    f.insert("exit_timeout".into(), app.exit_timeout.to_string());
     if app.exclude_global {
         f.insert("exclude_global".into(), "on".into());
     }
@@ -88,6 +97,22 @@ pub fn editor(f: &Fields) -> String {
             val(key)
         );
     }
+    if cfg!(windows) {
+        body += &format!(
+            "<details><summary>Application lifetime</summary><label><input type=checkbox name=wait_all {}> Wait for all application processes</label><label><input type=checkbox name=auto_detach {}> Continue after a launcher exits successfully within five seconds</label><label>Graceful exit timeout (seconds)<input type=number name=exit_timeout min=0 max=30 value='{}'></label><p>Only windows in this application’s process group can be selected. Zero closes the group immediately.</p></details>",
+            if f.contains_key("wait_all") {
+                "checked"
+            } else {
+                ""
+            },
+            if f.contains_key("auto_detach") {
+                "checked"
+            } else {
+                ""
+            },
+            val("exit_timeout")
+        );
+    }
     body += &format!(
         "<label>Arguments (one per line)<textarea name=args rows=3>{}</textarea></label><label>Application output file<input name=output value='{}'></label><label><input type=checkbox name=exclude_global {}> Exclude global preparation commands</label><details><summary>Preparation commands</summary><p>Enter one JSON argument array per line. Up to four steps share five seconds. Cleanup runs in reverse order.</p><label>Before launch<textarea name=prepare>{}</textarea></label><label>Cleanup commands<textarea name=undo>{}</textarea></label></details><label>Companion commands<textarea name=detached>{}</textarea></label><p>One JSON argument array per line. Companions stay open after playback and close when this host stops.</p><button type=submit>Save application</button></form>",
         val("args"),
@@ -104,7 +129,7 @@ pub fn editor(f: &Fields) -> String {
     body
 }
 /// Refuse network paths and reparse-point traversal before enumerating a Windows directory.
-fn local_path(path: &Path, profile: &Path) -> io::Result<()> {
+pub(crate) fn local_path(path: &Path, profile: &Path) -> io::Result<()> {
     let invalid = || io::Error::other("Choose an accessible local path without symbolic links.");
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(invalid());

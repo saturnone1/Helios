@@ -30,7 +30,42 @@ async function ports() {
   throw Error("No free port group");
 }
 
+// A quiet, isolated raw source checks elapsed cadence and stops at input EOF.
+async function verifyCadence(exe) {
+  const frame = Buffer.alloc(160 * 90 * 4, 0x65);
+  const child = spawn(exe, ["--window-frame-pacer", "160", "90", "12"], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const exit = new Promise((ok) => child.once("exit", ok));
+  const received = [];
+  let size = 0,
+    first;
+  const timeout = setTimeout(() => child.kill(), 4000);
+  try {
+    child.stdin.write(frame);
+    for await (const data of child.stdout) {
+      first ??= Date.now();
+      received.push(data);
+      size += data.length;
+      if (size >= frame.length * 3 && !child.stdin.writableEnded) {
+        assert(Date.now() - first >= 100);
+        child.stdin.end();
+      }
+    }
+    assert.equal(await exit, 0);
+    const output = Buffer.concat(received);
+    assert(output.length >= frame.length * 3);
+    assert(output.every((b) => b === 0x65));
+  } finally {
+    clearTimeout(timeout);
+    child.kill();
+  }
+}
+
 (async () => {
+  if (process.platform === "win32")
+    await verifyCadence(path.resolve(process.argv[2]));
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "sun105-"));
   const base = await ports(),
     pass = randomBytes(24).toString("hex");
@@ -280,6 +315,13 @@ async function ports() {
     await page.getByLabel("Host certificate filename").fill("fixture.cert.pem");
     await page.getByLabel("Advertised external IP").fill("192.0.2.7");
     await page.getByLabel("High-resolution scrolling").uncheck();
+    await page.getByLabel("Include native keyboard scan codes").check();
+    await page.getByLabel("Minimum owned-window frame rate").fill("12");
+    const adapter = await page
+      .locator("#adapter_name option")
+      .nth(1)
+      .getAttribute("value");
+    await page.getByLabel("Graphics adapter").selectOption(adapter);
     await page.getByLabel("Map right Alt to Windows").check();
     await page
       .getByText("Global preparation commands", { exact: true })
@@ -311,6 +353,9 @@ async function ports() {
       await page.getByLabel("High-resolution scrolling").isChecked(),
       false
     );
+    assert(
+      await page.getByLabel("Include native keyboard scan codes").isChecked()
+    );
     assert.equal(await activeCertificate(), alternateCertificate);
     assert.equal(await page.locator("[name=max_bitrate]").inputValue(), "4000");
     assert(
@@ -328,15 +373,25 @@ async function ports() {
     await create
       .getByLabel("Executable")
       .fill(process.env.SUNSHINE_TEST_PYTHON || process.execPath);
+    const launcherArguments = (exitCode) =>
+      [
+        "-c",
+        "import subprocess,sys;subprocess.Popen([sys.executable,*sys.argv[1:]]);sys.exit(" +
+          exitCode +
+          ")",
+        path.join(__dirname, "window_media.py"),
+        "--target",
+        root,
+      ].join("\n");
     await create
       .getByLabel("Arguments")
       .fill(
-        process.env.SUNSHINE_TEST_PYTHON
-          ? [path.join(__dirname, "window_media.py"), "--target", root].join(
-              "\n"
-            )
-          : "--version"
+        process.env.SUNSHINE_TEST_PYTHON ? launcherArguments(7) : "--version"
       );
+    await create.getByText("Application lifetime", { exact: true }).click();
+    await create.getByLabel("Continue after a launcher").uncheck();
+    await create.getByLabel("Wait for all application processes").check();
+    await create.getByLabel("Graceful exit timeout").fill("2");
     await fs.copyFile(
       path.resolve(__dirname, "../../sunshine.png"),
       path.join(root, "fixture.png")
@@ -399,6 +454,38 @@ async function ports() {
     await page.getByText("Application cover saved.").waitFor();
     await page.getByRole("link", { name: "View applications" }).click();
     await fs.unlink(path.join(root, "fixture.png"));
+    const desktop = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "Desktop", exact: true }),
+    });
+    await desktop.getByText("Upload cover", { exact: true }).click();
+    await desktop
+      .getByLabel("Cover from another application")
+      .selectOption("2");
+    const coverRevision = await desktop
+      .locator("form")
+      .filter({ has: page.getByRole("button", { name: "Use catalog cover" }) })
+      .locator("[name=revision]")
+      .inputValue();
+    await desktop.getByRole("button", { name: "Use catalog cover" }).click();
+    await page.getByRole("link", { name: "View applications" }).click();
+    assert(
+      await page.locator("img[src='/covers/1']").evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth > 0;
+      })
+    );
+    await desktop.getByText("Upload cover", { exact: true }).click();
+    assert.equal(
+      await post(page, "/apps", {
+        action: "clear-cover",
+        id: "1",
+        revision: coverRevision,
+      }),
+      409
+    );
+    await desktop.getByRole("button", { name: "Remove cover" }).click();
+    await page.getByRole("link", { name: "View applications" }).click();
+    assert.equal(await page.locator("img[src='/covers/1']").count(), 0);
     assert(
       await page.locator("img[src='/covers/2']").evaluate(async (img) => {
         await img.decode();
@@ -488,6 +575,8 @@ async function ports() {
             await fs.readFile(path.join(root, "captured-output.txt"), "utf8")
           )
         );
+        await page.goto(address + "/troubleshooting?q=WGC");
+        assert((await page.locator("main").innerText()).includes(adapter));
         await page.goto(address + "/troubleshooting?q=FEC");
         assert(
           (await page.locator("main").innerText()).includes(
@@ -534,6 +623,20 @@ async function ports() {
           has: page.getByRole("heading", { name: "Browser fixture" }),
         });
         await editRow.getByText("Edit application", { exact: true }).click();
+        assert(
+          (
+            await fs.readFile(path.join(root, "close-request.txt"), "utf8")
+          ).includes("closed")
+        );
+        await fs.writeFile(path.join(root, "ignore-close"), "");
+        await editRow
+          .getByText("Application lifetime", { exact: true })
+          .click();
+        await editRow
+          .getByLabel("Wait for all application processes")
+          .uncheck();
+        await editRow.getByLabel("Continue after a launcher").check();
+        await editRow.getByLabel("Arguments").fill(launcherArguments(0));
         await editRow.getByLabel("Exclude global preparation commands").check();
         await editRow.getByRole("button", { name: "Save application" }).click();
         const silent = path.join(root, "silent");
@@ -553,6 +656,13 @@ async function ports() {
         )
           await page.waitForTimeout(100);
         assert.equal(await fs.readFile(trace, "utf8"), "GABbagABba");
+        const ignored = (
+          await fs.readFile(path.join(root, "close-request.txt"), "utf8")
+        ).match(/ignored (\d+)/);
+        assert(ignored);
+        assert.throws(() => process.kill(Number(ignored[1]), 0), {
+          code: "ESRCH",
+        });
       }
       async function canList() {
         const proc = client(["--applist", target, peer]);
@@ -658,6 +768,9 @@ async function ports() {
     await page.getByLabel("Browser account filename").fill("web-account");
     await page.getByLabel("Host private key filename").fill("");
     await page.getByLabel("Host certificate filename").fill("");
+    await page.getByLabel("Minimum owned-window frame rate").fill("0");
+    await page.getByLabel("Include native keyboard scan codes").uncheck();
+    await page.getByLabel("Graphics adapter").selectOption("");
     await page.getByLabel("Video FEC redundancy").fill("0");
     await page.getByLabel("Advertised external IP").fill("");
     await page.getByLabel("Minimum event level").fill("6");
@@ -697,6 +810,18 @@ async function ports() {
       (await beforeDiscovery()).includes("<ExternalIP>192.0.2.7</ExternalIP>")
     );
     assert.equal(await activeCertificate(), alternateCertificate);
+    await page.goto(address + "/config");
+    assert.equal(
+      await page.getByLabel("Graphics adapter").inputValue(),
+      adapter
+    );
+    assert.equal(
+      await page.getByLabel("Minimum owned-window frame rate").inputValue(),
+      "12"
+    );
+    assert(
+      await page.getByLabel("Include native keyboard scan codes").isChecked()
+    );
     await page.goto(address + "/logout");
     await page.getByRole("button", { name: "Sign out" }).click();
     assert.equal(

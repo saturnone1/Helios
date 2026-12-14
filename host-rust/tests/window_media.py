@@ -19,6 +19,14 @@ def target(root):
     if display_test:
         ctypes.windll.user32.SetProcessDPIAware()
     gui = tk.Tk()
+    def close_window():
+        ignoring = (root / "ignore-close").exists()
+        with (root / "close-request.txt").open("a", encoding="utf-8") as out:
+            print("ignored" if ignoring else "closed", os.getpid(), file=out)
+        if not ignoring:
+            gui.destroy()
+
+    gui.protocol("WM_DELETE_WINDOW", close_window)
     gui.title("Sunshine owned capture fixture")
     canvas = tk.Canvas(gui, width=320, height=180, bg="#302040")
     canvas.pack()

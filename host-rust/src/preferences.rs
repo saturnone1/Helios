@@ -45,6 +45,8 @@ pub struct Media {
     pub rightalt_to_win: bool,
     /// Send sub-notch mouse wheel deltas to Windows applications.
     pub high_resolution_scrolling: bool,
+    /// Include target-layout scan codes in keyboard messages delivered to the owned HWND.
+    pub always_send_scancodes: bool,
     /// Delay in milliseconds, with zero disabling host-generated key repeats.
     pub key_repeat_delay: u32,
     /// Maximum number of host-generated repeats per second.
@@ -61,6 +63,10 @@ pub struct Media {
     pub min_threads: u8,
     /// Profile override, or automatic selection via the host environment.
     pub encoder: String,
+    /// Optional exact DXGI hardware adapter description for Windows.Graphics.Capture.
+    pub adapter_name: String,
+    /// Minimum requested cadence for WGC window capture (0 preserves the capture clock).
+    pub minimum_fps_target: f64,
     /// Zero preserves the negotiated packet size.
     pub packetsize: u16,
     /// Maximum interval between client media pings, in milliseconds.
@@ -71,6 +77,45 @@ pub struct Media {
     pub tune: String,
     pub keyboard: bool,
     pub mouse: bool,
+}
+/// Enumerate hardware adapters in the D3D11 order used by the capture filter.
+#[cfg(windows)]
+pub fn adapters() -> io::Result<Vec<(u32, String)>> {
+    use windows::Win32::Graphics::Dxgi::*;
+    let mut rows = Vec::new();
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(io::Error::other)?;
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(a) => a,
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(e) => return Err(io::Error::other(e)),
+            };
+            let desc = adapter.GetDesc1().map_err(io::Error::other)?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            let end = desc
+                .Description
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(desc.Description.len());
+            rows.push((index, String::from_utf16_lossy(&desc.Description[..end])));
+        }
+    }
+    Ok(rows)
+}
+/// Resolve an explicit hardware description again at launch in case adapter ordering changed.
+#[cfg(windows)]
+pub fn adapter_index(name: &str) -> io::Result<u32> {
+    if name.is_empty() {
+        return Ok(0);
+    }
+    adapters()?
+        .into_iter()
+        .find(|(_, n)| n == name)
+        .map(|(i, _)| i)
+        .ok_or_else(|| io::Error::other("Selected graphics adapter is unavailable."))
 }
 /// Explicit allowlist shared by the editor, profile validator and H.264 encoder arguments.
 pub const AMD_OPTIONS: &[(&str, &str, &[&str])] = &[
@@ -122,6 +167,7 @@ impl Default for Media {
             stream_audio: true,
             rightalt_to_win: false,
             high_resolution_scrolling: true,
+            always_send_scancodes: false,
             key_repeat_delay: 500,
             key_repeat_frequency: 24.9,
             amd: Default::default(),
@@ -133,6 +179,8 @@ impl Default for Media {
             fec_percentage: 0,
             min_threads: 2,
             encoder: "auto".into(),
+            adapter_name: String::new(),
+            minimum_fps_target: 0.,
             preset: "ultrafast".into(),
             tune: "zerolatency".into(),
             keyboard: true,
@@ -172,6 +220,10 @@ impl Saved {
         }
         if !next.file_state.is_empty() && next.file_state != saved.current.file_state {
             crate::pairing::read_device_state(dir, &next.file_state)?;
+        }
+        #[cfg(windows)]
+        if !next.adapter_name.is_empty() && next.adapter_name != saved.current.adapter_name {
+            adapter_index(&next.adapter_name)?;
         }
         if next.credentials_file != saved.current.credentials_file {
             crate::admin::account_record(&dir.join(&next.credentials_file))?;
@@ -215,6 +267,9 @@ impl Media {
             && (self.credentials_file == "web-account"
                 || safe_filename(&self.credentials_file, ".account"))
             && (self.file_state.is_empty() || safe_filename(&self.file_state, ".devices.json"))
+            && (self.minimum_fps_target == 0. || (0.1..=60.).contains(&self.minimum_fps_target))
+            && self.adapter_name.len() <= 256
+            && !self.adapter_name.chars().any(char::is_control)
             && self.key_repeat_delay <= 60000
             && (0.1..=120.0).contains(&self.key_repeat_frequency)
             && self.fec_percentage <= 100

@@ -496,6 +496,11 @@ impl Admin {
         if post {
             note = match path {
                 "/apps" => {
+                    if matches!(val("action"),"reuse-cover"|"clear-cover"){
+                        let result=self.state.lock().unwrap().launches.catalog.change_cover(&self.dir,val("revision").parse().unwrap_or(u64::MAX),val("id").parse().unwrap_or(0),(val("action")=="reuse-cover").then(||val("source").parse().unwrap_or(0)));
+                        if result.is_err(){*status=409;}
+                        return Ok(page("Application cover",path,if result.is_ok(){"<p role=status>Application cover saved.</p><a href=/apps>View applications</a>"}else{"<p role=status>Application or cover unavailable. Reload the catalog.</p><a href=/apps>View applications</a>"},true));
+                    }
                     if val("action")=="restore"{let result=self.state.lock().unwrap().launches.catalog.restore(&self.dir,val("revision").parse().unwrap_or(u64::MAX));if result.is_err(){*status=409;}return Ok(page("Applications",path,if result.is_ok(){"<p role=status>Previous application list restored.</p><a href=/apps>View applications</a>"}else{"<p role=status>Restore failed. Reload the catalog.</p><a href=/apps>View applications</a>"},true));}
                     let id = if f.contains_key("id") {
                         Some(val("id").parse().unwrap_or(0))
@@ -505,7 +510,7 @@ impl Admin {
                     let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
                     let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f)),true));}};
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
-                        detached,name: val("name").into(),
+                        wait_all:f.contains_key("wait_all"),auto_detach:f.contains_key("auto_detach"),exit_timeout:if val("exit_timeout").is_empty(){0}else{val("exit_timeout").parse().unwrap_or(255)},detached,name: val("name").into(),
                         directory: val("directory").into(),
                         exclude_global:f.contains_key("exclude_global"),cover:val("cover").into(),output: val("output").into(),steps,
                         command: std::iter::once(val("program").to_owned())
@@ -551,7 +556,7 @@ impl Admin {
                             }
                         }else{(vec![],None)};
                         let media = (val("action") == "media").then(|| crate::preferences::Media {
-                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
+                            key_repeat_delay:val("key_repeat_delay").parse().unwrap_or(u32::MAX),key_repeat_frequency:val("key_repeat_frequency").parse().unwrap_or(0.0),file_state:val("file_state").into(),credentials_file:val("credentials_file").into(),pkey:val("pkey").into(),cert:val("cert").into(),file_apps:val("file_apps").into(),min_log_level:val("min_log_level").parse().unwrap_or(255),log_path:val("log_path").into(),global_prep,external_ip,stream_audio:f.contains_key("stream_audio"),always_send_scancodes:f.contains_key("always_send_scancodes"),high_resolution_scrolling:f.contains_key("high_resolution_scrolling"),rightalt_to_win:f.contains_key("rightalt"),
                             amd: f
                                 .iter()
                                 .filter(|(k, v)| {
@@ -562,7 +567,7 @@ impl Admin {
                             packetsize:val("packetsize").parse().unwrap_or(1),ping_timeout:val("ping_timeout").parse().unwrap_or(0), keybindings:serde_json::from_str(val("keybindings")).unwrap_or_else(|_|vec![0]),
                             fec_percentage:val("fec_percentage").parse().unwrap_or(255),qp:if cfg!(windows){val("qp").parse().unwrap_or(255)}else{28},max_bitrate: val("max_bitrate").parse().unwrap_or(u32::MAX),
                             min_threads: val("min_threads").parse().unwrap_or(0),
-                            encoder: val("encoder").into(),
+                            encoder: val("encoder").into(),adapter_name:val("adapter_name").into(),minimum_fps_target:if cfg!(windows){val("minimum_fps_target").parse().unwrap_or(-1.)}else{0.},
                             preset: val("sw_preset").into(),
                             tune: val("sw_tune").into(),
                             keyboard: f.contains_key("keyboard"),
@@ -801,13 +806,40 @@ impl Admin {
                     if !app.name.to_lowercase().contains(&query) {
                         continue;
                     }
+                    let choices = catalog
+                        .entries
+                        .iter()
+                        .filter(|(k, a)| *k != id && !a.cover.is_empty())
+                        .map(|(k, a)| format!("<option value='{k}'>{}</option>", esc(&a.name)))
+                        .collect::<String>();
+                    let context = format!(
+                        "<input type=hidden name=id value='{id}'><input type=hidden name=revision value='{}'>",
+                        catalog.revision
+                    );
+                    let mut library = String::new();
+                    if !choices.is_empty() {
+                        library += &form(
+                            "/apps",
+                            &format!(
+                                "{context}<input type=hidden name=action value=reuse-cover><label>Cover from another application<select name=source>{choices}</select></label>"
+                            ),
+                            "Use catalog cover",
+                        );
+                    }
+                    if !app.cover.is_empty() {
+                        library += &form(
+                            "/apps",
+                            &format!("{context}<input type=hidden name=action value=clear-cover>"),
+                            "Remove cover",
+                        );
+                    }
                     let cover = if app.cover.is_empty() {
                         String::new()
                     } else {
                         format!("<img alt='' width=80 src='/covers/{id}'>")
                     };
                     body += &format!(
-                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Upload cover</summary><form method=post enctype=multipart/form-data action=/cover-upload/{id}/{}><label>PNG cover file (up to 4 MiB)<input required type=file accept=image/png name=cover></label><button>Upload PNG</button></form></details><details><summary>Delete application</summary>{}</details></section>",
+                        "<section>{cover}<h2>{}</h2><p>Application ID {id}</p><details><summary>Edit application</summary>{}</details><details><summary>Upload cover</summary><form method=post enctype=multipart/form-data action=/cover-upload/{id}/{}><label>PNG cover file (up to 4 MiB)<input required type=file accept=image/png name=cover></label><button>Upload PNG</button></form>{library}</details><details><summary>Delete application</summary>{}</details></section>",
                         esc(&app.name),
                         editor(Some(*id), app),
                         catalog.revision,
@@ -823,7 +855,15 @@ impl Admin {
                 }
                 body += &format!(
                     "<section><details><summary>Add application</summary>{}</details></section>",
-                    editor(None, &crate::catalog::App::default())
+                    editor(
+                        None,
+                        &crate::catalog::App {
+                            wait_all: cfg!(windows),
+                            auto_detach: cfg!(windows),
+                            exit_timeout: if cfg!(windows) { 5 } else { 0 },
+                            ..Default::default()
+                        }
+                    )
                 );
                 if catalog.previous.is_some() {
                     body += &form(
@@ -835,7 +875,7 @@ impl Admin {
                         "Restore previous application list",
                     );
                 }
-                body += "<details><summary>Unavailable application options</summary><p>Online cover search, elevation and process-tree exit policies require additional Rust launcher support.</p></details>";
+                body += "<details><summary>Unavailable application options</summary><p>The legacy cover search in this build returns no online results. Elevating applications requires a separate privilege boundary.</p></details>";
                 "Applications"
             }
             "/config" => {
@@ -892,6 +932,23 @@ impl Admin {
                         }
                     }
                     if cfg!(windows) {
+                        if "always_send_scancodes".contains(&search)
+                            || "native keyboard scan codes".contains(&search)
+                        {
+                            body += "<p><a href='#always_send_scancodes'>Native keyboard scan codes</a></p>";
+                            found += 1;
+                        }
+                        if "minimum_fps_target".contains(&search)
+                            || "minimum frame rate".contains(&search)
+                        {
+                            body += "<p><a href='#minimum_fps_target'>Minimum owned-window frame rate</a></p>";
+                            found += 1;
+                        }
+                        if "adapter_name".contains(&search) || "graphics adapter".contains(&search)
+                        {
+                            body += "<p><a href='#adapter_name'>Graphics adapter</a></p>";
+                            found += 1;
+                        }
                         if "high_resolution_scrolling".contains(&search)
                             || "high-resolution scrolling".contains(&search)
                         {
@@ -970,7 +1027,47 @@ impl Admin {
                     saved.current.key_repeat_frequency
                 );
                 let mut general = general;
+                #[cfg(windows)]
+                {
+                    general += "<h2>Capture device</h2><label>Graphics adapter<select id=adapter_name name=adapter_name><option value=''>Automatic</option>";
+                    let available = crate::preferences::adapters().unwrap_or_default();
+                    if !saved.current.adapter_name.is_empty()
+                        && !available
+                            .iter()
+                            .any(|(_, n)| n == &saved.current.adapter_name)
+                    {
+                        general += &format!(
+                            "<option selected value='{}'>{} (unavailable)</option>",
+                            esc(&saved.current.adapter_name),
+                            esc(&saved.current.adapter_name)
+                        );
+                    }
+                    for (_, n) in available {
+                        general += &format!(
+                            "<option value='{}' {}>{}</option>",
+                            esc(&n),
+                            if n == saved.current.adapter_name {
+                                "selected"
+                            } else {
+                                ""
+                            },
+                            esc(&n)
+                        );
+                    }
+                    general += &format!(
+                        "</select></label><label>Minimum owned-window frame rate (fps)<input type=number min=0 max=60 step=any id=minimum_fps_target name=minimum_fps_target value={}></label><p>Zero uses capture timing. A positive value repeats the last complete window frame during pauses, up to the client frame rate.</p>",
+                        saved.current.minimum_fps_target
+                    );
+                }
                 if cfg!(windows) {
+                    general += &format!(
+                        "<label><input id=always_send_scancodes type=checkbox name=always_send_scancodes {}> Include native keyboard scan codes</label><p>Uses the keyboard layout of the application window.</p>",
+                        if saved.current.always_send_scancodes {
+                            "checked"
+                        } else {
+                            ""
+                        }
+                    );
                     general += &format!(
                         "<label><input id=high_resolution_scrolling type=checkbox name=high_resolution_scrolling {}> High-resolution scrolling</label><p>Disabling this sends whole wheel notches to the application.</p>",
                         if saved.current.high_resolution_scrolling {

@@ -4,10 +4,13 @@ mod app_editor;
 mod capabilities;
 mod catalog;
 mod events;
+#[cfg(windows)]
+mod frame_pacer;
 mod granted;
 mod launch;
 #[cfg(windows)]
 mod lifetime;
+mod managed_app;
 mod packet;
 mod pairing;
 mod preferences;
@@ -450,7 +453,15 @@ fn serve(
 /// Start both listeners before admitting traffic. EOF drains the sandbox.
 fn main() -> io::Result<()> {
     #[cfg(windows)]
-    lifetime::own_process_tree()?;
+    {
+        if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--owned-application")) {
+            return managed_app::run_child();
+        }
+        if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--window-frame-pacer")) {
+            return frame_pacer::run();
+        }
+        lifetime::own_process_tree()?;
+    }
     let mut next = 0;
     let mut management = None;
     while run(&mut next, &mut management)? {}

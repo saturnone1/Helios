@@ -18,6 +18,15 @@ pub struct App {
     pub steps: Vec<crate::preparation::Step>,
     #[serde(default)]
     pub exclude_global: bool,
+    /// Keep a Windows launcher session while any owned descendant remains.
+    #[serde(default)]
+    pub wait_all: bool,
+    /// Allow a successful short-lived launcher to hand off to an owned descendant.
+    #[serde(default)]
+    pub auto_detach: bool,
+    /// Requested window-close grace period, in seconds.
+    #[serde(default)]
+    pub exit_timeout: u8,
     /// Non-elevated companions which may outlive the streaming session.
     #[serde(default)]
     pub detached: Vec<Vec<String>>,
@@ -28,6 +37,8 @@ impl App {
         use std::io::Read;
         let path = Path::new(&self.cover);
         let invalid = || io::Error::other("Expected a local PNG cover of at most 4 MiB.");
+        #[cfg(windows)]
+        super::app_editor::local_path(path, Path::new(""))?;
         if !path.is_absolute() || !path.is_file() {
             return Err(invalid());
         }
@@ -90,6 +101,9 @@ impl Catalog {
                         cover: String::new(),
                         steps: vec![],
                         exclude_global: false,
+                        wait_all: false,
+                        auto_detach: false,
+                        exit_timeout: 0,
                         detached: vec![],
                     },
                 )]),
@@ -115,7 +129,9 @@ impl Catalog {
             if !app.cover.is_empty() {
                 app.cover_png()?;
             }
-            if app.detached.len() > 4
+            if app.exit_timeout > 30
+                || (!cfg!(windows) && (app.auto_detach || app.wait_all || app.exit_timeout != 0))
+                || app.detached.len() > 4
                 || !app
                     .detached
                     .iter()
@@ -183,6 +199,11 @@ impl Catalog {
         }
         let path = folder.join(format!("{}.png", hex::encode(openssl::sha::sha256(bytes))));
         let new = !path.try_exists()?;
+        if !new && super::profile::read_private_file(&path, 4194304)? != bytes {
+            return Err(io::Error::other(
+                "Stored cover does not match its contents.",
+            ));
+        }
         if new {
             let mut total = bytes.len() as u64;
             for entry in fs::read_dir(&folder)? {
@@ -200,6 +221,30 @@ impl Catalog {
             let _ = fs::remove_file(path);
         }
         result
+    }
+    /// Copy a current catalog cover by stable ID, or clear the target cover with the same stale-editor check.
+    pub fn change_cover(
+        &mut self,
+        dir: &Path,
+        rev: u64,
+        id: u32,
+        source: Option<u32>,
+    ) -> io::Result<()> {
+        if rev != self.revision || !self.entries.contains_key(&id) {
+            return Err(io::Error::other("Application list changed."));
+        }
+        if let Some(source) = source {
+            let app = self
+                .entries
+                .get(&source)
+                .filter(|_| source != id)
+                .ok_or_else(|| io::Error::other("Cover source changed."))?;
+            let bytes = app.cover_png()?;
+            return self.upload_cover(dir, rev, id, &bytes);
+        }
+        let mut staged = self.clone();
+        staged.entries.get_mut(&id).unwrap().cover.clear();
+        self.commit(dir, staged)
     }
     /// Restore the preceding catalog without recycling identifiers or accepting stale forms.
     pub fn restore(&mut self, dir: &Path, revision: u64) -> io::Result<()> {
@@ -253,6 +298,9 @@ mod tests {
             cover: String::new(),
             steps: vec![],
             exclude_global: false,
+            wait_all: false,
+            auto_detach: false,
+            exit_timeout: 0,
             detached: vec![],
         };
         assert!(catalog.edit(&dir, 0, Some(100), Some(app.clone())).is_err());
