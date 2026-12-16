@@ -51,6 +51,12 @@ impl Codec {
         }
         if self == Self::Av1 {
             cmd.args(["-strict", "experimental"]);
+        } else if self == Self::H264 {
+            // AMF H.264 emits parameter sets only in the first access unit. Receivers such as Moonlight
+            // recognise a later IDR by its in-band parameter sets, so repeat them at every keyframe.
+            // HEVC output already carries VPS/SPS/PPS at every IRAP, and this filter would prepend
+            // them in SPS, PPS, VPS order ahead of the access unit delimiter, so it is not applied.
+            cmd.args(["-bsf:v", "dump_extra=freq=keyframe"]);
         }
         Ok(())
     }
@@ -218,6 +224,82 @@ fn trial(codec: Codec, media: &Media, slow_hevc: bool) -> io::Result<bool> {
         && socket
             .recv(&mut packet)
             .is_ok_and(|n| n > 12 && packet[0] == 0x80 && packet[1] & 127 == 96))
+}
+
+/// Report, for each IDR slice in an Annex B stream, whether SPS and PPS precede it since the last
+/// coded slice.
+#[cfg(test)]
+fn idr_has_parameter_sets(data: &[u8]) -> Vec<bool> {
+    let (mut sps, mut pps, mut found) = (false, false, Vec::new());
+    for window in data.windows(4) {
+        if window[..3] != [0, 0, 1] {
+            continue;
+        }
+        match window[3] & 31 {
+            7 => sps = true,
+            8 => pps = true,
+            5 => {
+                found.push(sps && pps);
+                (sps, pps) = (false, false);
+            }
+            1 => (sps, pps) = (false, false),
+            _ => {}
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    /// A stream whose later IDR slices lack parameter sets is what AMF produced without the filter.
+    #[test]
+    fn later_idr_without_parameter_sets_is_detected() {
+        let bare = [
+            &[0, 0, 1, 7][..],
+            &[0, 0, 1, 8],
+            &[0, 0, 1, 5],
+            &[0, 0, 1, 1],
+            &[0, 0, 1, 5],
+        ]
+        .concat();
+        assert_eq!(idr_has_parameter_sets(&bare), [true, false]);
+        let repeated = [
+            &[0, 0, 1, 7][..],
+            &[0, 0, 1, 8],
+            &[0, 0, 1, 5],
+            &[0, 0, 1, 1],
+            &[0, 0, 1, 7],
+            &[0, 0, 1, 8],
+            &[0, 0, 1, 5],
+        ]
+        .concat();
+        assert_eq!(idr_has_parameter_sets(&repeated), [true, true]);
+    }
+
+    /// Only AMF H.264 needs the repeat filter; HEVC already repeats parameter sets and AV1 uses OBUs.
+    #[test]
+    fn amf_repeats_parameter_sets_at_every_keyframe() {
+        let media = Media::default();
+        for (codec, repeats) in [
+            (Codec::H264, true),
+            (Codec::Hevc, false),
+            (Codec::Av1, false),
+        ] {
+            let mut cmd = Command::new("ffmpeg");
+            codec.configure_amf(&mut cmd, &media).unwrap();
+            let args: Vec<_> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let at = args.iter().position(|a| a == "-bsf:v");
+            assert_eq!(at.is_some(), repeats, "{codec:?}");
+            if let Some(at) = at {
+                assert_eq!(args[at + 1], "dump_extra=freq=keyframe");
+            }
+        }
+    }
 }
 
 #[cfg(all(windows, test))]

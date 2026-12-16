@@ -12,7 +12,7 @@ async function verify(browser, exe, base, label, output) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "sun-workbench-"));
   const proc = spawn(exe, ["--web", profile, String(base)], { windowsHide:true, stdio:"ignore" });
   const ended = new Promise(resolve => proc.on("exit", resolve));
-  const page = await browser.newPage({ignoreHTTPSErrors: true});
+  const page = await browser.newPage({ignoreHTTPSErrors: true, javaScriptEnabled: false});
   try {
     const setup = path.join(profile, "open-sunshine.html");
     for(let i=0; i<100 && !(await fs.stat(setup).catch(()=>null)); i++) await new Promise(r=>setTimeout(r,100));
@@ -32,6 +32,16 @@ async function verify(browser, exe, base, label, output) {
       assert.equal(entryResponse.headers().location,origin+"/apps");
       assert.equal((await page.request.post(entry+"/config")).status(),403);
       await page.goto(entry+"/apps");
+      await page.locator("[name=user]").fill("review");
+      await page.locator("[name=password]").fill(randomBytes(24).toString("hex"));
+      await page.locator("main button").click();
+      await page.getByRole("alert").waitFor();
+      assert.equal(await page.locator("[name=password]").inputValue(),"");
+      for (const width of [390,1440]) {
+        await page.setViewportSize({width,height:width===390?844:900});
+        await page.screenshot({path:path.join(output,"sign-in-error-"+width+".png")});
+      }
+      await page.waitForTimeout(1100);
     }
     await page.locator("[name=user]").fill("review");
     await page.locator("[name=password]").fill(pwd);
@@ -44,6 +54,8 @@ async function verify(browser, exe, base, label, output) {
         assert.equal((await page.goto(origin+route)).status(),200);
         assert(await page.locator("main h1").innerText());
         if(label==="after"){
+          const screen = {home:"home",apps:"applications",pin:"pairing",devices:"devices",settings:"settings"}[name];
+          assert.equal(await page.locator("main").getAttribute("data-screen"),screen);
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
           await page.keyboard.press("Tab");
           assert(await page.locator(":focus-visible").count());
@@ -51,6 +63,15 @@ async function verify(browser, exe, base, label, output) {
         await page.locator("h1").click();
         await page.screenshot({path:path.join(output,label+"-"+name+"-"+width+".png")});
       }
+    }
+    if (label==="after") {
+      await page.goto(origin + "/");
+      await page.locator(".mobile-nav > summary").focus();
+      await page.keyboard.press("Enter");
+      assert(await page.locator(".mobile-nav a[href='/pin']").isVisible());
+      await page.screenshot({path:path.join(output,"navigation-390.png")});
+      await page.locator(".mobile-nav a[href='/pin']").click();
+      assert.equal(new URL(page.url()).pathname,"/pin");
     }
     console.log(label, "10 authenticated screenshots",origin);
   } finally {

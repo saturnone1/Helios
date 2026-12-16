@@ -27,6 +27,7 @@ mod streaming;
 mod target;
 mod text_clipboard;
 mod transfer;
+mod workbench;
 #[cfg(target_os = "linux")]
 mod x_selection;
 use pairing::Pairing;
@@ -124,6 +125,16 @@ enum Transport {
     Authenticated([u8; 32]),
     Rtsp,
 }
+/// Write a response that may be produced after media children started, then signal EOF immediately.
+///
+/// Children spawned while this connection is alive can inherit the accepted socket handle on Windows,
+/// so closing the host's handle alone would not send FIN until those children exit. Receivers such as
+/// Moonlight read an RTSP response through EOF, so the write side is shut down explicitly.
+fn complete_response(s: &mut impl Write, socket: &TcpStream, bytes: &[u8]) -> io::Result<()> {
+    s.write_all(bytes)?;
+    s.flush()?;
+    socket.shutdown(std::net::Shutdown::Write)
+}
 /// Parse one bounded request then close the transport.
 fn serve(
     mut s: impl Read + Write,
@@ -179,7 +190,7 @@ fn serve(
                         thread::sleep(Duration::from_millis(25));
                     },
                 };
-                s.write_all(&bytes)?;
+                complete_response(&mut s, socket, &bytes)?;
                 return Ok(());
             }
             continue;
@@ -521,24 +532,18 @@ fn run(
         .filter(|p| (1029..=65514).contains(p))
         .ok_or(io::Error::other("invalid base port"))?;
     let (_lock, id, hostname) = profile::open(Path::new(&args[1]))?;
-    let (fixture_ip, peer) = match env::var_os("SUNSHINE_SSH_FIXTURE") {
-        None => (std::net::Ipv4Addr::LOCALHOST, std::net::Ipv4Addr::LOCALHOST),
-        Some(mode) if mode == "1" => {
-            let connection = env::var("SSH_CONNECTION").map_err(io::Error::other)?;
-            let fields = connection.split_whitespace().collect::<Vec<_>>();
-            let [remote, _, local, _] = fields.as_slice() else {
-                return Err(io::Error::other("invalid SSH connection"));
-            };
-            let parse = |s: &str| {
-                s.parse::<std::net::Ipv4Addr>()
-                    .ok()
-                    .filter(|ip| ip.is_private())
-                    .ok_or(io::Error::other("expected private SSH fixture endpoints"))
-            };
-            (parse(local)?, parse(remote)?)
-        }
-        _ => return Err(io::Error::other("invalid fixture configuration")),
-    };
+    if web && env::var_os("SUNSHINE_LAN_FIXTURE").is_some() {
+        return Err(io::Error::other("web management requires loopback"));
+    }
+    let (fixture_ip, peer) = network::fixture_endpoints(
+        env::var("SUNSHINE_SSH_FIXTURE").ok().as_deref(),
+        env::var("SSH_CONNECTION").ok().as_deref(),
+        env::var("SUNSHINE_LAN_FIXTURE").ok().as_deref(),
+        launcher,
+    )?;
+    if env::var_os("SUNSHINE_LAN_FIXTURE").is_some() {
+        network::pin_udp_ports(launcher);
+    }
     let media = preferences::Saved::load(Path::new(&args[1]))?.current;
     let port = if web {
         media.network.base(launcher)
@@ -831,6 +836,70 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    /// Serve one response while a child that inherited the accepted socket is still alive, and
+    /// return how long a client that reads through EOF waited.
+    fn eof_delay(shutdown: bool) -> (Vec<u8>, Duration) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            let start = Instant::now();
+            let mut got = Vec::new();
+            // A reset when the inheriting child finally exits still ends the wait.
+            let _ = c.read_to_end(&mut got);
+            (got, start.elapsed())
+        });
+        let (mut s, _) = listener.accept().unwrap();
+        let raw = s.try_clone().unwrap();
+        // Stands in for the capture children started while PLAY is pending.
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::sleeping_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("SUNSHINE_TEST_SLEEP", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        if shutdown {
+            complete_response(&mut s, &raw, b"RTSP/1.0 200 OK\r\n\r\n").unwrap();
+        } else {
+            s.write_all(b"RTSP/1.0 200 OK\r\n\r\n").unwrap();
+        }
+        drop((s, raw));
+        let result = client.join().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        result
+    }
+    /// Helper process body for `eof_delay`; it only sleeps when launched by that test.
+    #[test]
+    #[ignore]
+    fn sleeping_child() {
+        if env::var_os("SUNSHINE_TEST_SLEEP").is_some() {
+            thread::sleep(Duration::from_secs(30));
+        }
+    }
+    #[test]
+    fn response_reaches_eof_while_children_run() {
+        let (body, waited) = eof_delay(true);
+        assert!(body.starts_with(b"RTSP/1.0 200 OK"));
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+    }
+    /// Documents the platform behaviour that motivates the explicit shutdown.
+    #[test]
+    #[ignore]
+    fn plain_drop_waits_for_inheriting_children() {
+        let (_, waited) = eof_delay(false);
+        println!("plain drop EOF delay: {waited:?}");
+    }
     /// Seeded admission sequences check unique consumption, bounded ownership and shutdown.
     #[test]
     fn admission_sequences() {

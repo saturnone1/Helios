@@ -38,6 +38,64 @@ mod windows {
         fn GetClientRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn GetAncestor(hwnd: isize, flags: u32) -> isize;
+        fn ChildWindowFromPointEx(parent: isize, point: Point, flags: u32) -> isize;
+        fn MapWindowPoints(from: isize, to: isize, points: *mut Point, count: u32) -> i32;
+        fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
+        fn AttachThreadInput(from: u32, to: u32, attach: i32) -> i32;
+        fn GetKeyboardState(state: *mut u8) -> i32;
+        fn SetKeyboardState(state: *const u8) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    #[repr(C)]
+    struct GuiThreadInfo {
+        size: u32,
+        flags: u32,
+        active: isize,
+        focus: isize,
+        capture: isize,
+        menu_owner: isize,
+        move_size: isize,
+        caret: isize,
+        caret_rect: [i32; 4],
+    }
+    /// Per-window pointer and modifier state; entries die with their session via `reset_input`.
+    #[derive(Default)]
+    struct Session {
+        window: usize,
+        x: i32,
+        y: i32,
+        capture: usize,
+        held: Vec<u8>,
+        /// Input queues joined so the mirrored modifier state stays visible to the target thread.
+        attached: Option<(u32, u32)>,
+    }
+    static SESSIONS: std::sync::Mutex<Vec<Session>> = std::sync::Mutex::new(Vec::new());
+    fn with_session<R>(window: usize, f: impl FnOnce(&mut Session) -> R) -> R {
+        let mut all = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let at = match all.iter().position(|s| s.window == window) {
+            Some(at) => at,
+            None => {
+                all.push(Session {
+                    window,
+                    ..Session::default()
+                });
+                all.len() - 1
+            }
+        };
+        f(&mut all[at])
+    }
+    /// Left/right/generic Shift, Control and Alt.
+    fn is_modifier(key: u8) -> bool {
+        matches!(key, 0x10..=0x12 | 0xa0..=0xa5)
+    }
+    /// Mouse-message modifier flags (MK_SHIFT, MK_CONTROL) from the held modifier keys.
+    fn mouse_flags(held: &[u8]) -> usize {
+        let any = |keys: [u8; 3]| held.iter().any(|k| keys.contains(k));
+        (usize::from(any([0x10, 0xa0, 0xa1])) << 2) | (usize::from(any([0x11, 0xa2, 0xa3])) << 3)
     }
     impl Target {
         /// Check the owned window is actually exposed before opening a fixture monitor source.
@@ -118,6 +176,110 @@ mod windows {
                 }
             }
         }
+        /// Accept a descendant only when it is still inside this window and this process.
+        fn owned(self, hwnd: isize) -> bool {
+            let mut owner = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                owner == self.pid && GetAncestor(hwnd, 2) == self.window as isize
+            }
+        }
+        /// Deepest owned child at a top-level client point, with the point in that child's space.
+        fn child_at(self, x: i32, y: i32) -> (isize, i32, i32) {
+            let mut current = self.window as isize;
+            let mut point = Point { x, y };
+            loop {
+                let child = unsafe { ChildWindowFromPointEx(current, Point { ..point }, 7) };
+                if child == 0 || child == current || !self.owned(child) {
+                    return (current, point.x, point.y);
+                }
+                unsafe { MapWindowPoints(current, child, &mut point, 1) };
+                current = child;
+            }
+        }
+        /// Keyboard focus inside this window's input thread; never a window of another process.
+        fn key_target(self, thread: u32) -> isize {
+            let mut info = unsafe { std::mem::zeroed::<GuiThreadInfo>() };
+            info.size = std::mem::size_of::<GuiThreadInfo>() as u32;
+            if unsafe { GetGUIThreadInfo(thread, &mut info) } != 0 && self.owned(info.focus) {
+                info.focus
+            } else {
+                self.window as isize
+            }
+        }
+        /// Mirror held modifiers into this window thread's key state so accelerators see Ctrl.
+        fn sync_modifiers(self, thread: u32, held: &[u8]) -> io::Result<()> {
+            unsafe {
+                let me = GetCurrentThreadId();
+                // The shared key state survives only while the queues stay attached, so a pressed
+                // modifier keeps the attachment until its release clears the state.
+                let attached = with_session(self.window, |s| s.attached);
+                if thread == me {
+                    // Nothing to share with ourselves.
+                } else if attached != Some((me, thread)) {
+                    if let Some((from, to)) = attached {
+                        AttachThreadInput(from, to, 0);
+                        with_session(self.window, |s| s.attached = None);
+                    }
+                    if AttachThreadInput(me, thread, 1) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    with_session(self.window, |s| s.attached = Some((me, thread)));
+                }
+                let mut state = [0u8; 256];
+                let result = if GetKeyboardState(state.as_mut_ptr()) == 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    for key in (0x10..=0x12).chain(0xa0..=0xa5) {
+                        state[key] = 0;
+                    }
+                    for &key in held {
+                        state[usize::from(key)] = 0x80;
+                        // The generic key is down while either side is.
+                        let generic = match key {
+                            0xa0 | 0xa1 => 0x10,
+                            0xa2 | 0xa3 => 0x11,
+                            0xa4 | 0xa5 => 0x12,
+                            other => usize::from(other),
+                        };
+                        state[generic] = 0x80;
+                    }
+                    if SetKeyboardState(state.as_ptr()) == 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                };
+                if held.is_empty()
+                    && let Some((from, to)) = with_session(self.window, |s| s.attached.take())
+                {
+                    AttachThreadInput(from, to, 0);
+                }
+                result
+            }
+        }
+        /// Forget pointer capture and held modifiers for this window, releasing modifiers in it.
+        pub fn reset_input(self) {
+            let held = with_session(self.window, |s| std::mem::take(&mut s.held));
+            let mut owner = 0;
+            let thread = unsafe { GetWindowThreadProcessId(self.window as isize, &mut owner) };
+            if owner == self.pid && thread != 0 {
+                let target = self.key_target(thread);
+                for key in held.into_iter().rev() {
+                    unsafe {
+                        PostMessageW(target, 0x101, usize::from(key), 0xc0000001u32 as isize)
+                    };
+                }
+                let _ = self.sync_modifiers(thread, &[]);
+            }
+            if let Some((from, to)) = with_session(self.window, |s| s.attached.take()) {
+                unsafe { AttachThreadInput(from, to, 0) };
+            }
+            SESSIONS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|s| s.window != self.window);
+        }
         /// Deliver supported key/button transitions to this window after rechecking ownership.
         pub fn deliver(self, event: Input, native_scans: bool) -> io::Result<()> {
             let mut owner = 0;
@@ -125,8 +287,23 @@ mod windows {
             if owner != self.pid {
                 return Err(io::Error::other("target owner changed"));
             }
+            let mut dest = self.window as isize;
             let (msg, key, data) = match event {
                 Input::Key(k, pressed) => {
+                    dest = self.key_target(thread);
+                    if is_modifier(k) {
+                        let held = with_session(self.window, |s| {
+                            s.held.retain(|&h| h != k);
+                            if pressed {
+                                s.held.push(k);
+                            }
+                            s.held.clone()
+                        });
+                        // Make the key state visible before the message can be processed.
+                        if pressed {
+                            self.sync_modifiers(thread, &held)?;
+                        }
+                    }
                     let mut bits = if pressed { 1 } else { 0xc0000001u32 };
                     if native_scans {
                         // MAPVK_VK_TO_VSC_EX yields the target layout's scan byte and E0/E1 prefix.
@@ -152,10 +329,27 @@ mod windows {
                         i64::from(v) * i64::from(size.saturating_sub(1).max(0))
                             / i64::from(range.max(1))
                     };
+                    let (cx, cy) = (scale(x, w, rect[2]) as i32, scale(y, h, rect[3]) as i32);
+                    let (child, px, py) = self.child_at(cx, cy);
+                    let (held, capture) = with_session(self.window, |s| {
+                        (s.x, s.y) = (cx, cy);
+                        (mouse_flags(&s.held), s.capture)
+                    });
+                    // A held button keeps delivering to the child that received its press.
+                    let (child, px, py) = if capture != 0 && self.owned(capture as isize) {
+                        let mut point = Point { x: cx, y: cy };
+                        unsafe {
+                            MapWindowPoints(self.window as isize, capture as isize, &mut point, 1)
+                        };
+                        (capture as isize, point.x, point.y)
+                    } else {
+                        (child, px, py)
+                    };
+                    dest = child;
                     (
                         0x200,
-                        0,
-                        ((scale(y, h, rect[3]) << 16) | scale(x, w, rect[2])) as isize,
+                        held | usize::from(capture != 0),
+                        ((i64::from(py as i16) << 16) | i64::from(px as u16)) as isize,
                     )
                 }
                 Input::Wheel(amount, horizontal) => {
@@ -170,15 +364,41 @@ mod windows {
                         coords as isize,
                     )
                 }
-                Input::Button(1, pressed) => (
-                    if pressed { 0x201 } else { 0x202 },
-                    usize::from(pressed),
-                    65537,
-                ),
+                Input::Button(1, pressed) => {
+                    let (x, y, held, capture) =
+                        with_session(self.window, |s| (s.x, s.y, mouse_flags(&s.held), s.capture));
+                    let (child, px, py) = if !pressed
+                        && capture != 0
+                        && self.owned(capture as isize)
+                    {
+                        let mut point = Point { x, y };
+                        unsafe {
+                            MapWindowPoints(self.window as isize, capture as isize, &mut point, 1)
+                        };
+                        (capture as isize, point.x, point.y)
+                    } else {
+                        self.child_at(x, y)
+                    };
+                    with_session(self.window, |s| {
+                        s.capture = if pressed { child as usize } else { 0 }
+                    });
+                    dest = child;
+                    (
+                        if pressed { 0x201 } else { 0x202 },
+                        held | usize::from(pressed),
+                        ((i64::from(py as i16) << 16) | i64::from(px as u16)) as isize,
+                    )
+                }
                 Input::Button(_, _) => return Err(io::Error::other("unsupported button")),
             };
-            if unsafe { PostMessageW(self.window as isize, msg, key, data) } == 0 {
+            if unsafe { PostMessageW(dest, msg, key, data) } == 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if let Input::Key(k, false) = event
+                && is_modifier(k)
+            {
+                let held = with_session(self.window, |s| s.held.clone());
+                self.sync_modifiers(thread, &held)?;
             }
             Ok(())
         }
@@ -196,6 +416,8 @@ pub enum Input {
 
 #[cfg(not(windows))]
 impl Target {
+    /// Nothing is held outside the Windows message path.
+    pub fn reset_input(self) {}
     /// Match a launched process's window on the explicit private X display.
     pub fn resolve(pid: u32) -> io::Result<Self> {
         use std::process::Command;

@@ -175,11 +175,10 @@ impl Streams {
     ) -> io::Result<Self> {
         let mut random = [0; 20];
         rand_bytes(&mut random)?;
-        let bind = || UdpSocket::bind((ip, 0));
         Ok(Self {
             codecs,
             media,
-            ports: [bind()?, bind()?, bind()?],
+            ports: crate::network::bind_udp(ip, crate::network::pinned_udp_ports())?,
             peer_ip,
             token: hex::encode(&random[..8]),
             id: hex::encode(&random[8..16]),
@@ -731,6 +730,7 @@ impl Drop for Runtime {
         if let Some(held) = &mut self.monitor_input {
             let _ = held.release(|e| self.target.deliver(e, self.media.always_send_scancodes));
         }
+        self.target.reset_input();
     }
 }
 /// Accumulate independent Windows wheel axes when a target expects traditional 120-unit steps.
@@ -1041,6 +1041,7 @@ fn input(key: &[u8; 16], previous: &mut Option<u32>, data: &[u8]) -> Option<Inpu
     )
     .ok()?;
     *previous = Some(seq);
+
     if p.len() < 12
         || p[..2] != [6, 2]
         || u16::from_le_bytes(p[2..4].try_into().ok()?) as usize != p.len() - 4
@@ -1126,6 +1127,155 @@ mod focus_tests {
             assert_ne!(received, 0);
             assert_eq!((msg.wParam >> 16) as i16, -37);
         }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn ctrl_state_child_routing_and_cleanup() {
+        use std::ptr::{null, null_mut};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        const VK_CONTROL: i32 = 0x11;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let make = |style, x, y, w, h, parent| {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    null(),
+                    style,
+                    x,
+                    y,
+                    w,
+                    h,
+                    parent,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            // Invisible top-level (never shown on the desktop) with a visible child at 50,50.
+            let top = make(WS_POPUP, 0, 0, 101, 101, null_mut());
+            let child = make(WS_CHILD | WS_VISIBLE, 50, 50, 40, 40, top);
+            let other = make(WS_POPUP, 0, 0, 10, 10, null_mut());
+            assert!(!top.is_null() && !child.is_null() && !other.is_null());
+            let target = Target {
+                pid: std::process::id(),
+                window: top as usize,
+            };
+            let pump = |hwnd, lo, hi| {
+                let mut msg = std::mem::zeroed();
+                (PeekMessageW(&mut msg, hwnd, lo, hi, PM_REMOVE) != 0).then_some(msg)
+            };
+            // Pointer at (60,70) of 100 wide: lands in the child at client (10,20).
+            target
+                .deliver(Input::Position(60, 70, 100, 100), false)
+                .unwrap();
+            let moved = pump(child, WM_MOUSEMOVE, WM_MOUSEMOVE).expect("move reaches child");
+            assert_eq!(moved.lParam, (20 << 16) | 10);
+            target.deliver(Input::Button(1, true), false).unwrap();
+            let down = pump(child, WM_LBUTTONDOWN, WM_LBUTTONDOWN).expect("click reaches child");
+            assert_eq!(down.lParam, (20 << 16) | 10);
+            assert_eq!(down.wParam, 1);
+            // The release follows the press even if the pointer left the child.
+            target
+                .deliver(Input::Position(5, 5, 100, 100), false)
+                .unwrap();
+            assert!(pump(child, WM_MOUSEMOVE, WM_MOUSEMOVE).is_some());
+            target.deliver(Input::Button(1, false), false).unwrap();
+            assert!(pump(child, WM_LBUTTONUP, WM_LBUTTONUP).is_some());
+            assert!(pump(top, 0x200, 0x202).is_none());
+            // Ctrl is visible to GetKeyState before C is posted and gone after cleanup.
+            target.deliver(Input::Key(0xa2, true), false).unwrap();
+            assert!(GetKeyState(VK_CONTROL) < 0);
+            target.deliver(Input::Key(b'C', true), false).unwrap();
+            target.deliver(Input::Key(b'C', false), false).unwrap();
+            let mut order = Vec::new();
+            while let Some(m) = pump(top, WM_KEYDOWN, WM_KEYUP) {
+                order.push((m.message, m.wParam));
+            }
+            assert_eq!(
+                order,
+                [(WM_KEYDOWN, 0xa2), (WM_KEYDOWN, 0x43), (WM_KEYUP, 0x43)]
+            );
+            target.deliver(Input::Key(0xa2, false), false).unwrap();
+            assert!(GetKeyState(VK_CONTROL) >= 0);
+            // A still-held Ctrl is released with a break and cleared on disconnect.
+            target.deliver(Input::Key(0xa2, true), false).unwrap();
+            while pump(top, WM_KEYDOWN, WM_KEYUP).is_some() {}
+            target.reset_input();
+            assert!(GetKeyState(VK_CONTROL) >= 0);
+            assert_eq!(pump(top, WM_KEYUP, WM_KEYUP).map(|m| m.wParam), Some(0xa2));
+            // Unrelated windows receive nothing.
+            assert!(pump(other, 0, 0).is_none());
+            // A foreign owner is refused.
+            let wrong = Target {
+                pid: 1,
+                window: top as usize,
+            };
+            assert!(wrong.deliver(Input::Key(b'C', true), false).is_err());
+            DestroyWindow(other);
+            DestroyWindow(top);
+        }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn ctrl_state_stays_visible_to_another_thread_while_held() {
+        use std::ptr::{null, null_mut};
+        use std::sync::mpsc::channel;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let (window_tx, window_rx) = channel();
+        let (key_tx, key_rx) = channel();
+        let owner = std::thread::spawn(move || unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            window_tx.send(hwnd as usize).unwrap();
+            let mut msg = std::mem::zeroed();
+            // The state is sampled by the target thread when it handles each key, as an accelerator would.
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.message == WM_KEYDOWN {
+                    key_tx.send((msg.wParam, GetKeyState(0x11) < 0)).unwrap();
+                    if msg.wParam == usize::from(b'Z') {
+                        break;
+                    }
+                }
+            }
+            DestroyWindow(hwnd);
+        });
+        let target = Target {
+            pid: std::process::id(),
+            window: window_rx.recv().unwrap(),
+        };
+        let wait = std::time::Duration::from_secs(5);
+        target.deliver(Input::Key(0xa2, true), false).unwrap();
+        assert_eq!(key_rx.recv_timeout(wait).unwrap(), (0xa2, true));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        target.deliver(Input::Key(b'C', true), false).unwrap();
+        assert_eq!(key_rx.recv_timeout(wait).unwrap(), (0x43, true));
+        target.deliver(Input::Key(0xa2, false), false).unwrap();
+        target.deliver(Input::Key(b'Z', true), false).unwrap();
+        assert_eq!(key_rx.recv_timeout(wait).unwrap(), (0x5a, false));
+        target.reset_input();
+        owner.join().unwrap();
     }
     #[test]
     fn focus_loss_releases_only_delivered_events_once() {

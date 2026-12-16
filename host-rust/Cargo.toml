@@ -1,11 +1,13 @@
 [package]
 name = "sunshine-host"
-version = "0.1.0-web-rc.13"
+version = "0.1.0-web-rc.14"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false
 
 [dependencies]
+leptos_router = { version = "=0.8.17", default-features = false, features = ["ssr"] }
+leptos = { version = "=0.8.23", default-features = false, features = ["ssr"] }
 openssl = "0.10.82"
 hex = "0.4"
 rusty_enet = "0.4.1"

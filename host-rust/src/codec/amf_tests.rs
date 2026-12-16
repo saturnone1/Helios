@@ -73,6 +73,35 @@ fn encode(scene: &Path, media: &Media) -> (usize, usize, String) {
     )
 }
 
+/// Real AMF output must carry SPS and PPS before every IDR, not only the first one.
+#[test]
+#[ignore = "requires a Windows AMD encoder and the staged FFmpeg executable"]
+fn amf_idr_frames_carry_parameter_sets() {
+    let mut id = [0u8; 8];
+    openssl::rand::rand_bytes(&mut id).unwrap();
+    let dir = std::env::temp_dir().join(format!("sun105-amf-hdr-{}", hex::encode(id)));
+    fs::create_dir(&dir).unwrap();
+    let scene = dir.join("scene.yuv");
+    write_scene(&scene);
+    let mut cmd =
+        Command::new(std::env::var_os("SUNSHINE_FFMPEG").expect("provide the staged FFmpeg path"));
+    cmd.args([
+        "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "640x360", "-r", "30", "-i",
+    ])
+    .arg(&scene)
+    .args(["-c:v", "h264_amf", "-b:v", "1000k", "-bf", "0", "-g", "30"]);
+    Codec::H264
+        .configure_amf(&mut cmd, &Media::default())
+        .unwrap();
+    let out = cmd.args(["-f", "h264", "pipe:1"]).output().unwrap();
+    assert!(out.status.success());
+    let idr = super::idr_has_parameter_sets(&out.stdout);
+    assert!(idr.len() >= 2, "{idr:?}");
+    assert!(idr.iter().all(|has| *has), "{idr:?}");
+    fs::remove_file(scene).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
 /// Run explicitly on an authorized AMD encoder. Change one saved option per run.
 #[test]
 #[ignore = "requires a Windows AMD encoder and the staged FFmpeg executable"]

@@ -12,7 +12,7 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
-const NAV: &[(&str, &str)] = &[
+pub(crate) const NAV: &[(&str, &str)] = &[
     ("/", "Home"),
     ("/pin", "PIN pairing"),
     ("/apps", "Applications"),
@@ -21,7 +21,6 @@ const NAV: &[(&str, &str)] = &[
     ("/config", "Settings"),
     ("/troubleshooting", "Diagnostics"),
 ];
-const LOGIN: &str = "<label>Username<input name=user required autocomplete=username maxlength=64></label><label>Password<input name=password required type=password autocomplete=current-password maxlength=256></label>";
 const NEW: &str = "<label>Username<input name=user required autocomplete=username maxlength=64></label><label>New password<input name=password required type=password autocomplete=new-password minlength=12 maxlength=256></label><label>Confirm password<input name=confirm required type=password autocomplete=new-password></label>";
 type Fields = BTreeMap<String, String>;
 
@@ -84,7 +83,7 @@ fn uploaded_png<'a>(data: &'a [u8], boundary: &str) -> io::Result<&'a [u8]> {
         .ok_or_else(bad)
 }
 /// Identifiers from the legacy theme menu, kept stable for browser-local preferences.
-const THEMES: &[&str] = &[
+pub(crate) const THEMES: &[&str] = &[
     "auto",
     "dark",
     "ember",
@@ -111,72 +110,7 @@ const THEMES: &[&str] = &[
 fn theme(value: &str) -> Option<&'static str> {
     THEMES.iter().copied().find(|&id| id == value)
 }
-/// Frame the page using stable routes and a keyboard-accessible navigation bar.
-fn page(
-    locale: &crate::locale::Catalog,
-    palette: &str,
-    title: &str,
-    path: &str,
-    body: &str,
-    authenticated: bool,
-) -> String {
-    let title = esc(locale.label(title));
-    let mut nav = String::new();
-    if authenticated {
-        for (url, label) in NAV {
-            let current = if *url == path {
-                " aria-current=page"
-            } else {
-                ""
-            };
-            let label = esc(locale.label(label));
-            let glyph = match *url {
-                "/" => "M3 10l9-7 9 7v10h-6v-7H9v7H3z",
-                "/pin" => "M5 10h14v11H5z M8 10V7a4 4 0 018 0v3",
-                "/apps" => "M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
-                "/clients" => "M2 4h15v12H2z M5 20h9 M18 10h4v11h-4z",
-                "/config" => "M3 6h8m4 0h6M3 12h2m4 0h12M3 18h10m4 0h4 M11 3v6M6 9v6m8 0v6",
-                "/grants" => "M3 7h7l2 3h9v10H3z",
-                _ => "M3 12h4l3-7 4 14 3-7h4",
-            };
-            nav.push_str(&format!("<a href='{url}'{current}><svg aria-hidden=true viewBox='0 0 24 24'><path d='{glyph}'/></svg>{label}</a>"));
-        }
-        nav.push_str(&format!(
-            "<a href='/password'>{}</a><a href='/logout'>{}</a>",
-            esc(locale.label("Account")),
-            esc(locale.label("Sign out"))
-        ));
-    }
-    let mut appearance = String::new();
-    if authenticated {
-        let label = esc(locale.text("navbar", "toggle_theme", "Appearance"));
-        let apply = esc(locale.text("_common", "apply", "Apply"));
-        appearance = format!(
-            "<details class=appearance><summary>{label}</summary><form method=post action=/appearance><input type=hidden name=return_to value='{}'><label for=palette>{label}</label><select id=palette name=palette>",
-            esc(path)
-        );
-        for id in THEMES.iter().copied().chain(["random"]) {
-            let key = format!("theme_{}", id.replace('-', "_"));
-            let name = locale.text("navbar", &key, crate::capabilities::theme_label(&key));
-            let selected = if id == palette { "selected" } else { "" };
-            appearance += &format!("<option value='{id}' {selected}>{}</option>", esc(name));
-        }
-        appearance += &format!("</select><button>{apply}</button></form></details>");
-    }
-    let mobile_nav = if authenticated {
-        format!(
-            "<details class=mobile-nav><summary>Menu</summary><nav aria-label='Host management'>{nav}</nav></details>"
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "<!doctype html><html lang='{}' data-theme='{palette}'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{title} · Sunshine</title><style>{}{}</style><a class=skip href='#content'>Skip to content</a><header><div><strong class=brand><i aria-hidden=true></i>Sunshine</strong><div class=rail><nav aria-label='Host management'>{nav}</nav></div>{mobile_nav}{appearance}</div></header><main id=content tabindex=-1><h1>{title}</h1>{body}</main></html>",
-        esc(&locale.language),
-        include_str!("admin.css"),
-        include_str!("themes.css")
-    )
-}
+use crate::workbench::page;
 /// Generate a same-origin form.
 fn form(path: &str, fields: &str, label: &str) -> String {
     format!("<form method=post action='{path}'>{fields}<button>{label}</button></form>")
@@ -255,7 +189,7 @@ pub fn start(
         );
         profile::replace(
             &dir.join("open-sunshine.html"),
-            &page(&locale, "auto", "Welcome", "", &body, false),
+            &page(&locale, "auto", "Welcome", "", &body, false, None),
         )?;
         bootstrap = Some(nonce);
     }
@@ -290,7 +224,38 @@ pub fn start(
 /// Render or mutate the authenticated host. Form values are never logged.
 impl Admin {
     fn page(&self, title: &str, path: &str, body: &str, authenticated: bool) -> String {
-        page(&self.locale, self.palette, title, path, body, authenticated)
+        let host = (authenticated && path == "/" && title == "Home").then(|| {
+            let paired = self
+                .pairs
+                .lock()
+                .unwrap()
+                .devices()
+                .ok()
+                .map(|devices| devices.len());
+            let mut state = self.state.lock().unwrap();
+            let now = Instant::now();
+            crate::workbench::HostSnapshot {
+                name: self.name.clone(),
+                ready: !state.listeners.is_empty(),
+                sessions: state.launches.active_count(),
+                apps: state.launches.catalog.entries.len(),
+                pending: state
+                    .pending
+                    .values()
+                    .filter(|(end, _, _)| *end > now)
+                    .count(),
+                paired,
+            }
+        });
+        page(
+            &self.locale,
+            self.palette,
+            title,
+            path,
+            body,
+            authenticated,
+            host,
+        )
     }
     fn request(&mut self, mut r: Request) -> io::Result<()> {
         let (path, query) = r.url().split_once('?').unwrap_or((r.url(), ""));
@@ -526,29 +491,10 @@ impl Admin {
                 self.page(
                     "Sign in",
                     "",
-                    &format!(
-                        "{}{}",
-                        if post {
-                            "<p>Sign-in failed. Wait a moment and try again.</p>"
-                        } else {
-                            ""
-                        },
-                        form(
-                            "/login",
-                            &format!(
-                                "{LOGIN}<input type=hidden name=return_to value='{}'>",
-                                esc(if post { val("return_to") } else { &path })
-                            )
-                            .replace(
-                                "Username",
-                                &esc(self.locale.text("_common", "username", "Username"))
-                            )
-                            .replace(
-                                "Password",
-                                &esc(self.locale.text("_common", "password", "Password"))
-                            ),
-                            &esc(self.locale.label("Sign in"))
-                        )
+                    &crate::workbench::sign_in(
+                        &self.locale,
+                        if post { val("return_to") } else { &path },
+                        post,
                     ),
                     false,
                 )
@@ -899,20 +845,10 @@ impl Admin {
         let mut body = if note.is_empty() {
             String::new()
         } else {
-            format!("<p role=status>{note}</p>")
+            crate::workbench::feedback(&note, *status)
         };
         let title = match path {
             "/" => {
-                let service = if self.state.lock().unwrap().listeners.is_empty() {
-                    "Streaming listeners unavailable. <a href='/config'>Review listener settings and restart the host</a>"
-                } else {
-                    "Host listeners ready"
-                };
-                body += &format!(
-                    "<section class=host-summary><div><h2>Host status</h2><strong>{}</strong><p>{service}</p></div><div><h2>Installed version</h2><strong>{}</strong></div><a class=primary href='/pin'>PIN pairing</a></section>",
-                    esc(&self.name),
-                    env!("CARGO_PKG_VERSION")
-                );
                 let previews = self
                     .state
                     .lock()
@@ -935,10 +871,6 @@ impl Admin {
                 if !self.state.lock().unwrap().listeners.is_empty() {
                     body += "<p>Add this PC in Moonlight, then open PIN pairing to approve the connection.</p>";
                 }
-                body += &format!(
-                    "<p>Active application sessions: {}</p>",
-                    self.state.lock().unwrap().launches.active_count()
-                );
                 body += &format!(
                     "<section><h2>Licenses and notices</h2><details><summary>GNU General Public License v3</summary><pre class=legal>{}</pre></details><details><summary>Third-party notices</summary><pre class=legal>{}</pre></details></section>",
                     esc(include_str!("../../LICENSE")),
@@ -966,14 +898,12 @@ impl Admin {
                         esc(&device.address),
                         end.saturating_duration_since(Instant::now()).as_secs()
                     );
-                    let decline =
-                        esc(self
-                            .locale
-                            .text("pin", "cancel_pairing", "Decline selected device"));
-                    let selected = esc(label);
-                    let address = esc(&device.address);
-                    panels += &format!(
-                        "<form class=pin-panel id=pin-{id} method=post><p><strong>{selected}</strong><br>{address}</p><input type=hidden name=request value='{id}'><label>Four-digit PIN for request {id}<input type=password name=pin inputmode=numeric maxlength=4 autocomplete=off></label><button name=action value=verify>Verify PIN</button><button name=action value=decline>{decline}</button></form>"
+                    panels += &crate::workbench::approval(
+                        *id,
+                        label,
+                        &device.address,
+                        self.locale
+                            .text("pin", "cancel_pairing", "Decline selected device"),
                     );
                     styles +=
                         &format!("main:has(#request-{id}:checked) #pin-{id}{{display:block}}");
@@ -1044,23 +974,7 @@ impl Admin {
                     );
                 }
                 for (d, enabled) in devices {
-                    let action = if enabled { "disable" } else { "enable" };
-                    body += &format!(
-                        "<section class=device>Certificate fingerprint<br>{d}<p>{}</p><form method=post><input type=hidden name=device value='{d}'><button name=action value='{action}'>{}</button></form><details><summary>Unpair device</summary>{}</details></section>",
-                        if enabled { "Enabled" } else { "Disabled" },
-                        if enabled {
-                            "Disable device"
-                        } else {
-                            "Enable device"
-                        },
-                        form(
-                            "/clients",
-                            &format!(
-                                "<input type=hidden name=device value='{d}'><input type=hidden name=action value=forget>"
-                            ),
-                            "Confirm unpair device"
-                        )
-                    );
+                    body += &crate::workbench::device(&d, enabled);
                 }
                 "Paired devices"
             }
@@ -1205,10 +1119,7 @@ impl Admin {
             }
             "/config" => {
                 let search = val("q").to_lowercase();
-                body += &format!(
-                    "<form class=filterbar method=get><label>Find a setting<input type=search name=q value='{}'></label><button>Search settings</button></form>",
-                    esc(val("q"))
-                );
+                body += &crate::workbench::search("Find a setting", "Search settings", val("q"));
                 let unavailable =
                     crate::capabilities::settings(&search, cfg!(windows), &self.locale);
                 if !search.is_empty() {
@@ -1758,17 +1669,7 @@ impl Admin {
                     body += "<p>No playing sessions.</p>";
                 }
                 for (id, device, scope) in sessions {
-                    body += &format!(
-                        "<section><h2>Session S{id}</h2><p class=device>Device {device}</p><p>{}</p>{}</section>",
-                        esc(&scope),
-                        form(
-                            "/grants",
-                            &format!(
-                                "<input type=hidden name=session value='S{id}'><label>Access until session ends<select name=scope><option value=grant-source>Read a file</option><option value=grant-destination>Write to a folder</option><option value=grant-move-source>Move a file after verified receipt</option></select></label><label>Absolute path<input required name=path></label>"
-                            ),
-                            "Grant access"
-                        )
-                    );
+                    body += &crate::workbench::grant(id, &device, &scope);
                 }
                 "File grants"
             }
@@ -1822,10 +1723,8 @@ impl Admin {
                         "not found"
                     }
                 );
-                body += &format!(
-                    "<section><h2>Recent host events</h2><form method=get><label>Search log<input type=search name=q value='{}'></label><button>Search</button></form>",
-                    esc(val("q"))
-                );
+                body += "<section><h2>Recent host events</h2>";
+                body += &crate::workbench::search("Search log", "Search", val("q"));
                 let events = super::events::recent(val("q"));
                 if events.is_empty() {
                     body += "<p>No matching events.</p>";
