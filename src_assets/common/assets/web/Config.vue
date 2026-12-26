@@ -71,6 +71,10 @@
 
         <!-- Tab content -->
         <div class="config-content" ref="content">
+          <h2 v-if="activeTab" class="config-tab-title">
+            <component :is="getTabIcon(activeTab.id)" :size="20" aria-hidden="true" />
+            {{ $t(activeTab.nameKey) }}
+          </h2>
           <div v-if="restartError" class="alert alert-danger" role="alert">{{ $t(restartError) }}</div>
           <div v-if="restarting" class="alert alert-info" role="status">{{ $t('config.restart_wait') }}</div>
           <div role="status" class="alert alert-success mb-4" v-if="saved && !restarted && !restarting">
@@ -256,6 +260,10 @@
        }
     },
     computed: {
+      /** @brief Use the same translated section name as the navigation and mobile picker. */
+      activeTab() {
+        return this.tabs.find(tab => tab.id === this.currentTab);
+      },
       generalTabs() {
         return this.tabs.filter(tab => !ENCODER_TAB_IDS.has(tab.id));
       },
