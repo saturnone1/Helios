@@ -88,6 +88,7 @@
       <!-- General Tab -->
       <general
         v-if="currentTab === 'general'"
+        :update-defaults="updateDefaults"
         :config="config"
         :session-host-managed="sessionHostManaged"
         :platform="platform">
@@ -235,6 +236,7 @@
         restarting: false,
         restartError: null,
         config: null,
+        updateDefaults: {},
         currentTab: "general",
         searchQuery: "",
         hashChangeHandler: null,
@@ -282,7 +284,20 @@
       fetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
-          this.config = r;
+          // Compare saves against the native package defaults, including an explicit switch back to GitHub.
+          const { update_defaults: defaults, ...settings } = r;
+          if (defaults) {
+            this.updateDefaults = defaults;
+            const general = this.tabs.find(tab => tab.id === 'general').options;
+            general.update_source = defaults.source;
+            general.update_check_command = defaults.check_command;
+          }
+          for (const key of ['update_command_enabled', 'notify_pre_releases']) {
+            if (typeof settings[key] === 'string') {
+              settings[key] = settings[key].trim().toLowerCase();
+            }
+          }
+          this.config = settings;
           // Closed-network desktop policy also overrides values from older installations when saved.
           Object.assign(this.config, {"controller": "disabled", "gamepad_driver": "none", "upnp": "disabled", "notify_pre_releases": "disabled", "install_steam_audio_drivers": "disabled"});
           this.platform = this.config.platform;

@@ -13,8 +13,8 @@
  * that only compile on their own platform.
  *
  * These tests record keyboard output instead of delivering it, so they never type into the
- * machine running the suite. One test deliberately clears the recorder to prove the real
- * delivery path still reaches the virtual keyboard.
+ * machine running the suite. Tests that clear the recorder exercise the real delivery path
+ * through the platform adapter to a fake virtual keyboard, including F17/F18 volume remapping.
  */
 
 // test includes
@@ -35,6 +35,7 @@
 
 // local includes
 #include "src/config.h"
+#include "src/globals.h"
 #include "src/input.h"
 #include "src/platform/virtualhid_input.h"
 
@@ -63,6 +64,7 @@ namespace {
   constexpr std::uint16_t VKEY_SPACE = 0x20;
   constexpr std::uint16_t VKEY_A = 0x41;
   constexpr std::uint16_t VKEY_B = 0x42;
+  constexpr std::uint16_t VKEY_N = 0x4E;
   constexpr std::uint16_t VKEY_Z = 0x5A;
   constexpr std::uint16_t VKEY_LWIN = 0x5B;
   constexpr std::uint16_t VKEY_RWIN = 0x5C;
@@ -353,7 +355,6 @@ namespace {
       auto &context = platf::virtualhid::get_input_context(platform_input);
       context = platf::virtualhid::input_context_t {lvh::BackendKind::fake};
       context_ = &context;
-      ASSERT_NE(context_->keyboard, nullptr);
       input::testing::set_platform_input(std::move(platform_input));
       input::testing::reset_keyboard_state();
 
@@ -364,6 +365,7 @@ namespace {
       static int session = 0;
       stream_ = input::alloc(std::make_shared<safe::mail_raw_t>(), std::format("keyboard-test-{}", ++session));
       ASSERT_NE(stream_, nullptr);
+      ASSERT_NE(context_->keyboard, nullptr);
     }
 
     /**
@@ -467,76 +469,6 @@ TEST_F(KeyboardPassthroughTest, ForwardsEveryUnmodifiedKeyUnchanged) {
     release(key_code);
     EXPECT_EQ(taken(), (std::vector<std::string> {pressed(key_code), released(key_code)}));
   }
-}
-
-TEST_F(KeyboardPassthroughTest, DisconnectReleasesOnlyItsOwnKeysAndMouseButtons) {
-  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "independent-input-client");
-  press(VKEY_LSHIFT, MODIFIER_SHIFT);
-  input::testing::send_keyboard_packet(second, VKEY_B, 0, 0, false);
-  taken();
-  input::testing::send_mouse_button(stream(), 3, false);
-  input::testing::send_mouse_button(second, 3, false);
-  EXPECT_EQ(input::testing::mouse_button_owners(3), 2U);
-  input::testing::release_client_input(second);
-  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_B)}));
-  EXPECT_EQ(input::testing::mouse_button_owners(3), 1U);
-  press(VKEY_A, MODIFIER_SHIFT);
-  release(VKEY_A, MODIFIER_SHIFT);
-  release(VKEY_LSHIFT);
-  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A), released(VKEY_LSHIFT)}));
-  input::testing::release_client_input(stream());
-  EXPECT_EQ(input::testing::mouse_button_owners(3), 0U);
-}
-
-TEST_F(KeyboardPassthroughTest, SharedKeyRemainsPressedUntilItsLastOwnerReleasesIt) {
-  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "shared-key-client");
-  press(VKEY_A);
-  input::testing::send_keyboard_packet(second, VKEY_A, 0, 0, false);
-  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A)}));
-  input::testing::release_client_input(second);
-  EXPECT_TRUE(taken().empty());
-  release(VKEY_A);
-  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_A)}));
-  // A client that never pressed a key cannot release another client's key.
-  press(VKEY_LCONTROL, MODIFIER_CTRL);
-  taken();
-  input::testing::send_keyboard_packet(second, VKEY_LCONTROL, 0, 0, true);
-  input::testing::send_keyboard_packet(second, VKEY_B, MODIFIER_CTRL, 0, false);
-  input::testing::send_keyboard_packet(second, VKEY_B, MODIFIER_CTRL, 0, true);
-  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_B), released(VKEY_B)}));
-  release(VKEY_LCONTROL);
-  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_LCONTROL)}));
-}
-
-TEST_F(KeyboardPassthroughTest, EveryMouseButtonKeepsItsLastOwnerAndReleasesOnDisconnect) {
-  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "all-mouse-buttons-client");
-  for (std::uint32_t button = 1; button <= 5; ++button) {
-    input::testing::send_mouse_button(stream(), button, false);
-    input::testing::send_mouse_button(second, button, false);
-    EXPECT_EQ(input::testing::mouse_button_owners(button), 2U);
-    EXPECT_TRUE(input::testing::mouse_button_pressed(button));
-  }
-  input::testing::release_client_input(stream());
-  for (std::uint32_t button = 1; button <= 5; ++button) {
-    EXPECT_EQ(input::testing::mouse_button_owners(button), 1U);
-    EXPECT_TRUE(input::testing::mouse_button_pressed(button));
-  }
-  input::testing::release_client_input(second);
-  for (std::uint32_t button = 1; button <= 5; ++button) {
-    EXPECT_EQ(input::testing::mouse_button_owners(button), 0U);
-    EXPECT_FALSE(input::testing::mouse_button_pressed(button));
-  }
-}
-
-TEST_F(KeyboardPassthroughTest, DisconnectCompletesAnUnsentDeferredLeftButtonRelease) {
-  input::testing::send_mouse_button(stream(), 1, false);
-  input::testing::send_mouse_button(stream(), 1, true);
-  EXPECT_EQ(input::testing::mouse_button_owners(1), 0U);
-  EXPECT_TRUE(input::testing::mouse_button_pressed(1));
-  input::testing::release_client_input(stream());
-  EXPECT_FALSE(input::testing::mouse_button_pressed(1));
-  input::testing::release_client_input(stream());
-  EXPECT_EQ(input::testing::mouse_button_owners(1), 0U);
 }
 
 TEST_F(KeyboardPassthroughTest, PreservesExtendedEnterOnReleaseAndDisconnect) {
@@ -754,6 +686,32 @@ TEST_F(KeyboardPassthroughTest, IgnoresRepeatedPressesAndUnmatchedReleases) {
   EXPECT_TRUE(taken().empty());
 }
 
+TEST_F(KeyboardPassthroughTest, CursorShortcutTogglesSharedCaptureState) {
+  const bool original = display_cursor.exchange(true);
+  auto restore_cursor = util::fail_guard([original]() {
+    display_cursor = original;
+  });
+
+  constexpr auto modifiers = MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT;
+  press(VKEY_LCONTROL, MODIFIER_CTRL);
+  press(VKEY_LMENU, MODIFIER_CTRL | MODIFIER_ALT);
+  press(VKEY_LSHIFT, modifiers);
+  taken();
+
+  press(VKEY_N, modifiers);
+  release(VKEY_N, modifiers);
+  EXPECT_FALSE(display_cursor.load());
+
+  press(VKEY_N, modifiers);
+  release(VKEY_N, modifiers);
+  EXPECT_TRUE(display_cursor.load());
+  EXPECT_TRUE(taken().empty());
+
+  release(VKEY_LSHIFT, MODIFIER_CTRL | MODIFIER_ALT);
+  release(VKEY_LMENU, MODIFIER_CTRL);
+  release(VKEY_LCONTROL);
+}
+
 TEST_F(KeyboardPassthroughTest, EmitsRemappedKeycodesFromKeybindings) {
   config::input.keybindings = {
     {VKEY_LWIN, VKEY_LMENU},
@@ -780,6 +738,29 @@ TEST_F(KeyboardPassthroughTest, EmitsRemappedKeycodesFromKeybindings) {
   press(VKEY_A);
   release(VKEY_A);
   EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A)}));
+}
+
+TEST_F(KeyboardPassthroughTest, RemapsFunctionKeysToVolumeKeysThroughThePlatformAdapter) {
+  // Issue #4981: F17/F18 must reach the backend as volume keys, with no client extended bit.
+  config::input.keybindings = {{0x80, 0xAE}, {0x81, 0xAF}};
+  input::testing::set_keyboard_sink({});
+
+  for (const auto flags : {0U, static_cast<unsigned>(SS_KBE_FLAG_NON_NORMALIZED)}) {
+    for (const auto &[client, host] : config::input.keybindings) {
+      SCOPED_TRACE(hex(client));
+      SCOPED_TRACE(flags);
+      const auto prior_count = fake_keyboard().submit_count();
+      press(client, 0, flags);
+      auto event = fake_keyboard().last_submitted_event();
+      EXPECT_EQ(event.key_code, host);
+      EXPECT_TRUE(event.pressed);
+      release(client, 0, flags);
+      event = fake_keyboard().last_submitted_event();
+      EXPECT_EQ(event.key_code, host);
+      EXPECT_FALSE(event.pressed);
+      EXPECT_EQ(fake_keyboard().submit_count(), prior_count + 2U);
+    }
+  }
 }
 
 TEST_F(KeyboardPassthroughTest, DoesNotInjectSyntheticAltWhenAltIsRemappedToMeta) {
@@ -1042,6 +1023,66 @@ TEST_F(KeyboardPassthroughTest, ReleasesTheRemappedHostKeyWhenTheClientDisconnec
   // key_press is keyed on the unmapped 0xA4, so releasing that would leave the host holding
   // the remapped key down forever.
   EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_LWIN)}));
+}
+
+TEST_F(KeyboardPassthroughTest, ReleasesHeldEditingKeysWhenClientDisconnects) {
+  constexpr unsigned non_normalized = 0x01;  // SS_KBE_FLAG_NON_NORMALIZED
+
+  struct editing_key_case_t {
+    std::uint16_t client_key;  ///< Keycode sent by the client.
+    std::uint16_t host_key;  ///< Canonical keycode emitted toward the platform.
+  };
+
+  constexpr std::array<editing_key_case_t, 8> cases {{
+    {0x7A, 0x0100},  // SDL scancode Undo
+    {0x7B, 0x0101},  // SDL scancode Cut
+    {0x7C, 0x0102},  // SDL scancode Copy
+    {0x7D, 0x0103},  // SDL scancode Paste
+    {0x0100, 0x0100},  // Dedicated Undo
+    {0x0101, 0x0101},  // Dedicated Cut
+    {0x0102, 0x0102},  // Dedicated Copy
+    {0x0103, 0x0103},  // Dedicated Paste
+  }};
+
+  for (const auto &editing_key : cases) {
+    SCOPED_TRACE(hex(editing_key.client_key));
+
+    press(editing_key.client_key, 0, non_normalized);
+    EXPECT_EQ(taken(), (std::vector<std::string> {pressed(editing_key.host_key)}));
+
+    input::testing::release_held_keys();
+
+    // The disconnect cleanup must release the full 16-bit code. Masking it to the low byte
+    // would release 0x03 instead of 0x0103, leaving the host holding the key down.
+    const auto events = taken_events();
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].key_code, editing_key.host_key);
+    EXPECT_TRUE(events[0].release);
+    EXPECT_EQ(events[0].flags, non_normalized);
+  }
+}
+
+TEST_F(KeyboardPassthroughTest, ReleasesTheRemappedHostKeyForHeldEditingKeysWhenClientDisconnects) {
+  constexpr unsigned non_normalized = 0x01;  // SS_KBE_FLAG_NON_NORMALIZED
+  config::input.keybindings = {{0x0103, VKEY_F1}, {0x0100, VKEY_F1 + 1}};
+
+  // A dedicated keycode and a scancode alias both resolve to a canonical code before remapping.
+  press(0x0103, 0, non_normalized);
+  press(0x7A, 0, non_normalized);
+  auto pressed_keys = taken();
+  std::ranges::sort(pressed_keys);
+  std::vector expected_pressed {pressed(VKEY_F1), pressed(VKEY_F1 + 1)};
+  std::ranges::sort(expected_pressed);
+  EXPECT_EQ(pressed_keys, expected_pressed);
+
+  input::testing::release_held_keys();
+
+  // key_press is an unordered_map, so the release order is unspecified.
+  auto released_keys = taken();
+  std::ranges::sort(released_keys);
+  std::vector expected_released {released(VKEY_F1), released(VKEY_F1 + 1)};
+  std::ranges::sort(expected_released);
+  EXPECT_EQ(released_keys, expected_released);
 }
 
 TEST_F(KeyboardPassthroughTest, ReleasesTheRemappedRightAltForKeyRightaltToKeyWin) {

@@ -51,7 +51,7 @@ namespace nvhttp {
   /**
    * @brief The GFE version we are replicating.
    */
-  constexpr auto GFE_VERSION = "3.23.0.74";
+  constexpr auto GFE_VERSION = "3.23.0.74";  // NOSONAR(cpp:S1313): This dotted number is the advertised GeForce Experience version.
 
   /**
    * @brief The HTTP port, as a difference from the config port.
@@ -423,7 +423,7 @@ namespace nvhttp {
     /** @brief Install isolated launch callbacks; an empty value restores production behavior. */
     void set_launch_hooks(launch_hooks_t hooks);
     /**
-     * @brief Create the production HTTPS server and expose its callback lifetime guard.
+     * @brief Create the production HTTPS server with its app asset endpoint and expose its callback lifetime guard.
      *
      * @param certificate_file Path to the server certificate PEM file.
      * @param private_key_file Path to the matching private key PEM file.

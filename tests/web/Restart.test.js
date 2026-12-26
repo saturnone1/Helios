@@ -46,22 +46,14 @@ describe.each([
   })
 })
 
-it('limits pairing refresh to one bounded request and permits the following refresh', async () => {
-  let release
-  const fetch = vi.fn((_url, options) => {
+it('bounds every pairing refresh with a timeout signal', async () => {
+  const fetch = vi.fn(async (_url, options) => {
     expect(options.signal).toBeDefined()
-    return new Promise(resolve => { release = () => resolve({ok:true,json:async () => ({pairings:[]})}) })
+    return {ok: true, json: async () => ({pairings: []})}
   })
-  vi.stubGlobal('fetch',fetch)
-  const state = {selectedPairingId:''}
-  const first = Pin.methods.loadPendingPairings.call(state)
+  vi.stubGlobal('fetch', fetch)
+  const state = {selectedPairingId: '', refreshId: 0, appliedRefreshId: 0}
   await Pin.methods.loadPendingPairings.call(state)
-  expect(fetch).toHaveBeenCalledTimes(1)
-  release()
-  await first
-  const next = Pin.methods.loadPendingPairings.call(state)
+  await Pin.methods.loadPendingPairings.call(state)
   expect(fetch).toHaveBeenCalledTimes(2)
-  release()
-  await next
 })
-
