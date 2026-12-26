@@ -35,6 +35,7 @@ beforeEach(async () => {
   }))
   wrapper = mount(Pin, { global: { mocks: { $t: t }, provide: { i18n: { t } } } })
   await flushPromises()
+  await wrapper.get('input[type="radio"]').setValue()
   await wrapper.get('#pin-input').setValue('0123')
   await wrapper.get('#name-input').setValue('My phone')
 })
@@ -93,21 +94,22 @@ describe('PIN pairing', () => {
     await cancel.trigger('click')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
-    expect(wrapper.get('#pairing-input').element.disabled).toBe(false)
-    expect(wrapper.find(`option[value="${pairing.id}"]`).exists()).toBe(false)
+    expect(wrapper.find(`input[value="${pairing.id}"]`).exists()).toBe(false)
     expect(cancel.element.disabled).toBe(true)
 
     vi.advanceTimersByTime(2000)
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
-    expect(cancel.element.disabled).toBe(false)
+    const radio = wrapper.get(`input[value="${tablet.id}"]`)
+    expect(radio.element.disabled).toBe(false)
+    expect(wrapper.vm.selectedPairingId).toBe('')
+    expect(cancel.element.disabled).toBe(true)
 
     refresh.resolve(Response.json({ pairings: [] }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.find(`input[value="${tablet.id}"]`).exists()).toBe(true)
   })
 
-  it('preserves a newer selection when the original approval finishes', async () => {
+  it('does not select another device when the original approval finishes', async () => {
     const pending = Promise.withResolvers()
     const refresh = Promise.withResolvers()
     fetch.mockReturnValueOnce(pending.promise)
@@ -120,7 +122,12 @@ describe('PIN pairing', () => {
     await flushPromises()
     pending.resolve(Response.json({ csrf_token: token }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.vm.selectedPairingId).toBe('')
+    expect(wrapper.get('[role="alert"]').text()).toBe('pin.pair_success')
+    const radio = wrapper.get(`input[value="${tablet.id}"]`)
+    expect(radio.element.disabled).toBe(false)
+    expect(wrapper.get('button[type="button"]').element.disabled).toBe(true)
+    await radio.setValue()
     expect(wrapper.get('button[type="button"]').element.disabled).toBe(false)
     refresh.resolve(Response.json({ pairings: [tablet] }))
     await flushPromises()
@@ -145,6 +152,16 @@ describe('PIN pairing', () => {
     } finally {
       log.mockRestore()
     }
+  })
+
+  it('clears the selection and its entries when the selected request ends', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ pairings: [] }))
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_ended')
+    expect(wrapper.vm.selectedPairingId).toBe('')
+    expect(wrapper.get('#pin-input').element.value).toBe('')
+    expect(wrapper.get('#name-input').element.value).toBe('')
   })
 
   it('reports a failure from the current poll', async () => {
@@ -173,10 +190,11 @@ describe('PIN pairing', () => {
     poll.resolve(result === 'success' ? Response.json({ pairings: [pairing] }) : Response.error())
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
-    expect(wrapper.get('#pairing-input').element.value).toBe('')
+    expect(wrapper.vm.selectedPairingId).toBe('')
     refresh.resolve(Response.json({ pairings: [tablet] }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.vm.selectedPairingId).toBe('')
+    expect(wrapper.find(`input[value="${tablet.id}"]`).exists()).toBe(true)
   })
 
   it.each([
@@ -225,7 +243,7 @@ describe('PIN pairing', () => {
   })
 
   it('requires a selection before fetching a token', async () => {
-    await wrapper.get('#pairing-input').setValue('')
+    await wrapper.setData({ selectedPairingId: '' })
     await wrapper.get('form').trigger('submit')
     expect(wrapper.get('[role="alert"]').text()).toBe('pin.select_pairing_required')
     expect(fetch).toHaveBeenCalledOnce()

@@ -21,17 +21,19 @@ Windows·Linux 로그인 화면 호스팅, 텍스트 클립보드 교환, 폐쇄
 
 ## 화면
 
-아래 이미지는 이 저장소 소스로 빌드한 실제 웹 UI입니다. 임시 로컬 서버가 가짜 데이터(호스트 이름, 앱, 로그 줄)를 제공했고,
-실제 호스트·주소·기기 이름은 나오지 않습니다.
+아래 이미지는 이 저장소 소스로 빌드한 실제 웹 UI(한국어)입니다. 임시 로컬 서버가 가짜 데이터(호스트 이름, 애플리케이션,
+로그 줄, 문서용 주소의 페어링 요청 2건)를 제공했고, 실제 호스트·주소·기기 이름은 나오지 않습니다.
 
-| 홈 | 애플리케이션 |
+| 홈 | PIN 번호로 연결 |
 |---|---|
-| ![홈 화면](docs/images/helios-home.png) | ![애플리케이션 화면](docs/images/helios-apps.png) |
-| **설정** | **문제 해결** |
-| ![설정 화면](docs/images/helios-config.png) | ![문제 해결 화면](docs/images/helios-troubleshooting.png) |
+| ![홈 화면](docs/images/web-ui-ko-home.png) | ![대기 중인 요청 2건이 있는 PIN 연결 화면](docs/images/web-ui-ko-pin.png) |
+| **애플리케이션** | **문제 해결** |
+| ![애플리케이션 화면](docs/images/web-ui-ko-apps.png) | ![문제 해결 화면](docs/images/web-ui-ko-troubleshooting.png) |
+| **설정** | |
+| ![로그인 화면 연결 설정이 있는 설정 화면](docs/images/web-ui-ko-config.png) | |
 
-캡처는 영어 UI입니다. Helios 이름은 영어와 한국어 번역에 반영했고, 다른 언어에는 아직 Sunshine이 남아 있습니다.
-설정·홈 화면의 일부 한국어 문구는 이 fork가 추가한 항목입니다.
+PIN 연결 화면에서는 승인을 요청한 대기 기기를 먼저 고른 뒤 PIN을 입력하며, 선택한 요청만 취소할 수 있습니다.
+설정 화면의 로그인 화면 연결 항목은 이 fork가 추가한 것입니다. 다른 언어에는 아직 Sunshine이 남아 있습니다.
 
 ## 주요 기능
 
@@ -90,6 +92,14 @@ Sunshine 안내서도 그대로 적용됩니다: [시작하기](docs/getting_sta
 [`host-rust/`](host-rust)는 GameStream 호스트 일부를 Rust로 다시 구현한 별도의 실험용 프로그램입니다. CMake 빌드와 CI에
 연결되어 있지 않고 C++ 호스트를 대체하지 않으며, 자체 문서([REPORT.ko.md](host-rust/REPORT.ko.md))에 미완성·미검증
 부분이 적혀 있습니다. 실사용에는 C++ 호스트를 쓰세요.
+
+`host-rust` 소스로 임시 프로필에서 가짜 데이터(루프백 주소만)로 띄운 관리 콘솔은 아래와 같습니다. 화면에는 아직
+Sunshine 이름이 남아 있고, 한국어 화면도 일부만 번역되어 있습니다.
+
+| 홈 | PIN 번호로 연결 |
+|---|---|
+| ![Rust 콘솔 홈](docs/images/rust-console-ko-home.png) | ![Rust 콘솔 PIN 연결](docs/images/rust-console-ko-pin.png) |
+
 
 ## 라이선스, 소스, 고지
 
