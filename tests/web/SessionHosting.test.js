@@ -1,11 +1,12 @@
 import { mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { describe, expect, it } from 'vitest'
 import SessionHosting from '../../src_assets/common/assets/web/configs/tabs/SessionHosting.vue'
 
 describe('Sunshine sign-in screen settings', () => {
   for (const platform of ['linux', 'windows']) {
     it(`edits the same portable policy on ${platform}`, async () => {
-      const config = { session_host_prelogin: 'enabled', session_host_poll_ms: 250, session_host_retry_ms: 5000, session_host_seat: '' }
+      const config = reactive({ session_host_prelogin: 'enabled', session_host_poll_ms: 250, session_host_retry_ms: 5000, session_host_seat: '' })
       const wrapper = mount(SessionHosting, { props: { config, platform, managed: true } })
       await wrapper.get('#session_host_prelogin').setValue(false)
       expect(config.session_host_prelogin).toBe('disabled')

@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { describe, expect, it } from 'vitest'
 import X11DisplayOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/X11DisplayOptions.vue'
 
@@ -8,7 +9,7 @@ describe('X11 display configuration', () => {
   }
 
   it('keeps automatic resolution configurable and exposes disconnect restoration', async () => {
-    const config = { dd_configuration_option: 'verify_only', dd_resolution_option: 'auto', dd_config_revert_on_disconnect: true }
+    const config = reactive({ dd_configuration_option: 'verify_only', dd_resolution_option: 'auto', dd_config_revert_on_disconnect: true })
     const wrapper = create(config)
     expect(wrapper.get('#dd_resolution_option').element.value).toBe('auto')
     expect(wrapper.find('#dd_config_revert_on_disconnect').exists()).toBe(true)
