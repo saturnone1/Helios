@@ -22,7 +22,7 @@ October 2026. The changes (offline desktop profile, sign-in screen hosting,
 clipboard exchange, session hardening, Linux X11 output resizing, web UI
 changes, the experimental host-rust program, and the Helios name and icon)
 are recorded commit by commit in the Git history of
-https://github.com/saturnone1/Sunshine . Files written for this version carry
+https://github.com/saturnone1/Helios . Files written for this version carry
 an SPDX GPL-3.0-only header.
 
 Corresponding source: for any binary you receive, the complete corresponding

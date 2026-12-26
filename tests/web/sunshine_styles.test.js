@@ -16,6 +16,11 @@ const navbarCss = parse(navbarSource).descriptor.styles[0].content
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const bootstrapCss = readFileSync(resolve(projectRoot, 'node_modules/bootstrap/dist/css/bootstrap.css'), 'utf8')
 const sunshineCss = readFileSync(resolve(projectRoot, 'src_assets/common/assets/web/sunshine.css'), 'utf8')
+it.each(['Home', 'Pin', 'Apps', 'Config', 'Troubleshooting'])('%s uses the shared workbench layout', page => {
+  const source = readFileSync(resolve(projectRoot, `src_assets/common/assets/web/${page}.vue`), 'utf8')
+  expect(parse(source).descriptor.template.content).toMatch(/id="content"[^>]*class="[^"]*\bworkbench\b/)
+})
+
 let stylesheet
 let wrapper
 

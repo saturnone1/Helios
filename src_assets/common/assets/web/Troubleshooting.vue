@@ -1,7 +1,7 @@
 <template>
   <Navbar></Navbar>
-  <div id="content" class="container">
-    <h1 class="my-4">{{ $t('troubleshooting.troubleshooting') }}</h1>
+  <div id="content" class="container workbench">
+    <h1>{{ $t('troubleshooting.troubleshooting') }}</h1>
     <!-- Logs -->
     <div class="card my-4">
       <div class="card-body">
