@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 /** Compare actual host pages at the two workbench viewports using fresh private profiles. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Helios">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#14306b"/><stop offset="1" stop-color="#070f26"/></linearGradient>
+    <radialGradient id="disc" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff2b8"/><stop offset="0.55" stop-color="#ffc83d"/><stop offset="1" stop-color="#e8890c"/></radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <g fill="#ffc83d"><polygon points="128.0,12.0 119.0,54.6 137.0,54.6"/><polygon points="165.5,37.5 149.0,57.0 163.3,63.0"/><polygon points="210.0,46.0 173.6,69.7 186.3,82.4"/><polygon points="218.5,90.5 193.0,92.7 199.0,107.0"/><polygon points="244.0,128.0 201.4,119.0 201.4,137.0"/><polygon points="218.5,165.5 199.0,149.0 193.0,163.3"/><polygon points="210.0,210.0 186.3,173.6 173.6,186.3"/><polygon points="165.5,218.5 163.3,193.0 149.0,199.0"/><polygon points="128.0,244.0 137.0,201.4 119.0,201.4"/><polygon points="90.5,218.5 107.0,199.0 92.7,193.0"/><polygon points="46.0,210.0 82.4,186.3 69.7,173.6"/><polygon points="37.5,165.5 63.0,163.3 57.0,149.0"/><polygon points="12.0,128.0 54.6,137.0 54.6,119.0"/><polygon points="37.5,90.5 57.0,107.0 63.0,92.7"/><polygon points="46.0,46.0 69.7,82.4 82.4,69.7"/><polygon points="90.5,37.5 92.7,63.0 107.0,57.0"/></g>
+  <circle cx="128" cy="128" r="62" fill="url(#disc)"/>
+  <circle cx="128" cy="128" r="62" fill="none" stroke="#fff6d6" stroke-opacity="0.55" stroke-width="3"/>
+  <circle cx="128" cy="128" r="46" fill="none" stroke="#a85a00" stroke-opacity="0.35" stroke-width="3"/>
+</svg>

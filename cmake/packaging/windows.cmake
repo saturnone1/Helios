@@ -75,7 +75,7 @@ set(CPACK_COMPONENT_APPLICATION_DEPENDS assets)
 
 # service auto-start script
 set(CPACK_COMPONENT_AUTOSTART_DISPLAY_NAME "Start with Windows (before sign-in)")
-set(CPACK_COMPONENT_AUTOSTART_DESCRIPTION "Start the Sunshine Windows service automatically, allowing remote access at the Windows sign-in screen when display capture is available. No automatic user sign-in is required.")
+set(CPACK_COMPONENT_AUTOSTART_DESCRIPTION "Start the Helios (SunshineService) Windows service automatically, allowing remote access at the Windows sign-in screen when display capture is available. No automatic user sign-in is required.")
 set(CPACK_COMPONENT_AUTOSTART_GROUP "Core")
 
 # assets

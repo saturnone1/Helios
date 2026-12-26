@@ -126,7 +126,7 @@ namespace {
     const auto &tray_data = system_tray::tray_data_for_testing();
     ASSERT_NE(tray_data.menu, nullptr);
 
-    EXPECT_STREQ(tray_data.menu[0].text, "Open Sunshine");
+    EXPECT_STREQ(tray_data.menu[0].text, "Open Helios");
     EXPECT_NE(tray_data.menu[0].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[1].text, "-");
     EXPECT_EQ(tray_data.menu[1].cb, nullptr);
@@ -254,29 +254,29 @@ namespace {
    */
   #ifndef _WIN32
   void verify_state_transitions() {
-    verify_state(0, PROJECT_NAME, nullptr, nullptr, std::nullopt, false);
+    verify_state(0, "Helios", nullptr, nullptr, std::nullopt, false);
 
     system_tray::update_tray_playing("Moonlight");
     verify_state(2, "Streaming started for Moonlight", "Stream Started", "Streaming started for Moonlight", 2, false);
 
     system_tray::show_update_result({updates::status_e::available, "v2026.101.10"});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios v2026.101.10 is available. Click to view release notes.", 0, true);
     system_tray::show_update_result({updates::status_e::current, {}, "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
     system_tray::show_update_result({updates::status_e::failed, {}, "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
     system_tray::show_update_result({updates::status_e::available, "v2026.101.10", "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
     system_tray::show_update_result({updates::status_e::current, {}});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine is up to date.", 0, false);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios is up to date.", 0, false);
     system_tray::show_update_result({updates::status_e::failed, {}});
-    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Could not check for updates. Try again later.", 0, false);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Could not check for updates. Try again later.", 0, false);
 
     system_tray::update_tray_pausing("Moonlight");
     verify_state(3, "Streaming paused for Moonlight", "Stream Paused", "Streaming paused for Moonlight", 3, false);
 
     system_tray::update_tray_stopped("Moonlight");
-    verify_state(0, PROJECT_NAME, "Application Stopped", "Application Moonlight successfully stopped", 0, false);
+    verify_state(0, "Helios", "Application Stopped", "Application Moonlight successfully stopped", 0, false);
 
     // A later stream names its own app.
     system_tray::update_tray_playing("Steam");
@@ -286,10 +286,10 @@ namespace {
     verify_state(3, "Streaming paused for Steam", "Stream Paused", "Streaming paused for Steam", 3, false);
 
     system_tray::update_tray_stopped("Steam");
-    verify_state(0, PROJECT_NAME, "Application Stopped", "Application Steam successfully stopped", 0, false);
+    verify_state(0, "Helios", "Application Stopped", "Application Steam successfully stopped", 0, false);
 
     system_tray::update_tray_require_pin();
-    verify_state(0, PROJECT_NAME, "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
+    verify_state(0, "Helios", "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
   }
   #endif
 }  // namespace
@@ -386,7 +386,7 @@ TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
   const auto check_notice = [this]() {
     const int result = initialize_tray();
     if (result == 0) {
-      verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+      verify_state(0, "Helios", "Helios Updates", "Helios v2026.101.10 is available. Click to view release notes.", 0, true);
     }
     return result;
   };
@@ -433,7 +433,7 @@ TEST_F(SystemTrayTest, StreamUpdatesAreIgnoredBeforeInitialization) {
 
   const auto &tray_data = system_tray::tray_data_for_testing();
   EXPECT_STREQ(tray_data.icon, tray_data.allIconPaths[0]);
-  EXPECT_STREQ(tray_data.tooltip, PROJECT_NAME);
+  EXPECT_STREQ(tray_data.tooltip, "Helios");
   EXPECT_EQ(tray_data.notification_title, nullptr);
   EXPECT_EQ(tray_data.notification_text, nullptr);
   EXPECT_EQ(tray_data.notification_icon, nullptr);
@@ -449,7 +449,7 @@ TEST_F(SystemTrayTest, LeftClickUsesNativeMacOSMenu) {
 
   tray_data.cb(nullptr);
 
-  EXPECT_STREQ(tray_data.menu[0].text, "Open Sunshine");
+  EXPECT_STREQ(tray_data.menu[0].text, "Open Helios");
   EXPECT_FALSE(system_tray::tray_initialized_for_testing());
 }
 
@@ -946,7 +946,7 @@ TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
   }
 
   verify_menu();
-  verify_state(0, PROJECT_NAME, nullptr, nullptr, std::nullopt, false);
+  verify_state(0, "Helios", nullptr, nullptr, std::nullopt, false);
   EXPECT_TRUE(screenshot::capture("sunshine_tray_initial"));
 
   const int tooltip_position_result = tray_position_mouse_over_icon();
@@ -971,10 +971,10 @@ TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
   verify_state(3, "Streaming paused for Moonlight", "Stream Paused", "Streaming paused for Moonlight", 3, false);
   capture_notification("sunshine_tray_paused");
   system_tray::update_tray_stopped("Moonlight");
-  verify_state(0, PROJECT_NAME, "Application Stopped", "Application Moonlight successfully stopped", 0, false);
+  verify_state(0, "Helios", "Application Stopped", "Application Moonlight successfully stopped", 0, false);
   capture_notification("sunshine_tray_stopped");
   system_tray::update_tray_require_pin();
-  verify_state(0, PROJECT_NAME, "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
+  verify_state(0, "Helios", "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
   capture_notification("sunshine_tray_pairing_request");
 
   int menu_position_result = -1;

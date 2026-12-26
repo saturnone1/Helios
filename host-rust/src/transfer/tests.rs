@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Disposable grants and copy lifecycle tests on the actual host filesystem.
 use super::*;
 use std::fs;

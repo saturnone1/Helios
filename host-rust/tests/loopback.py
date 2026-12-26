@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 """Exercise only child processes, portable settings and private loopback ports."""
 import argparse
 import concurrent.futures

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 <# .SYNOPSIS
 Exercise the shipped operator controls against its real child host in a disposable test profile.
 #>

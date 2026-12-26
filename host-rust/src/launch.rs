@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Locally configured application launches and per-launch encrypted RTSP handshakes.
 use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
 use std::{

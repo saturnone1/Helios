@@ -310,17 +310,20 @@ namespace system_tray {
   }
   #endif
 
+  /** @brief Product name shown in tray tooltips, menus and notifications (internal names stay PROJECT_NAME). */
+  static constexpr auto TRAY_DISPLAY_NAME = "Helios";
+
   // Tray menu
   static struct tray tray = {
     .icon = TRAY_ICON,
-    .tooltip = PROJECT_NAME,
+    .tooltip = TRAY_DISPLAY_NAME,
   #ifdef __APPLE__
     .cb = tray_native_menu_click_cb,
   #endif
     .menu =
       (struct tray_menu[]) {
         // Tray menu labels currently use the project's English source strings.
-        {.text = "Open Sunshine", .cb = tray_open_ui_cb},
+        {.text = "Open Helios", .cb = tray_open_ui_cb},
         {.text = "-"},
   #if defined(_WIN32) || defined(__APPLE__)
         {.text = "Virtual HID Broker", .submenu = virtualhid_license_menu.data()},
@@ -367,7 +370,7 @@ namespace system_tray {
   void reset_tray_data_for_testing() {
     const std::scoped_lock lock(tray_state_mutex());
     tray.icon = tray.allIconPaths[0];
-    tray.tooltip = PROJECT_NAME;
+    tray.tooltip = TRAY_DISPLAY_NAME;
     tray.notification_icon = nullptr;
     tray.notification_text = nullptr;
     tray.notification_title = nullptr;
@@ -927,7 +930,7 @@ namespace system_tray {
   static void display_update_notification(const updates::result_t &result) {
     using enum updates::status_e;
     static std::string message;
-    tray.notification_title = "Sunshine Updates";
+    tray.notification_title = "Helios Updates";
     tray.notification_cb = nullptr;
     if (!result.upstream.empty()) {
       message = std::format("Sunshine {} is on GitHub. ", result.upstream);
@@ -939,9 +942,9 @@ namespace system_tray {
         message += "Not yet available from your package source.";
       }
     } else if (result.status == available) {
-      message = std::format("Sunshine {} is available. Click to view release notes.", result.tag);
+      message = std::format("Helios {} is available. Click to view release notes.", result.tag);
     } else {
-      message = result.status == current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
+      message = result.status == current ? "Helios is up to date." : "Could not check for updates. Try again later.";
     }
     if (result.status == available || !result.upstream.empty()) {
       tray.notification_cb = []() {
@@ -1021,7 +1024,7 @@ namespace system_tray {
     tray.notification_icon = notification_icon_path(0);
     tray.notification_title = "Application Stopped";
     tray.notification_text = msg.c_str();
-    tray.tooltip = PROJECT_NAME;
+    tray.tooltip = TRAY_DISPLAY_NAME;
     tray_update(&tray);
   }
 
@@ -1041,7 +1044,7 @@ namespace system_tray {
     tray.notification_title = "Incoming Pairing Request";
     tray.notification_text = "Click here to complete the pairing process";
     tray.notification_icon = notification_icon_path(1);
-    tray.tooltip = PROJECT_NAME;
+    tray.tooltip = TRAY_DISPLAY_NAME;
     tray.notification_cb = []() {
       launch_ui("/pin");
     };

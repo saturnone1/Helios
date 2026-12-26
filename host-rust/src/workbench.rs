@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Server-rendered Sunshine workbench. The HTTP controller owns authentication and all mutations.
 use crate::{
     admin::{NAV, THEMES},

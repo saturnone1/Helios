@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Observe authenticated input on the fixture HWND and measure the paired media datagrams.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");

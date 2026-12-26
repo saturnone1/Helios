@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Exercise the Rust management listener with a disposable profile and Chromium.
 const assert = require("node:assert/strict");
 const { spawn, execFileSync } = require("node:child_process");

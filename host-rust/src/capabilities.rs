@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Read-only descriptions of legacy capabilities without a Rust backend in this build.
 use super::admin::esc;
 use serde::Deserialize;

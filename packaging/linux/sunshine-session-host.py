@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 """Run one Sunshine worker on the active local X11 seat, including its greeter.
 
 The root supervisor only discovers sessions and manages workers. Each worker runs

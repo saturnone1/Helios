@@ -16,7 +16,7 @@
 
         <!-- NativeMachine identifies the host even when this x86 bundle runs under emulation. -->
         <bal:Condition Condition="NativeMachine = 34404 OR NativeMachine = 43620"
-                       Message="Sunshine requires AMD64 or ARM64 Windows." />
+                       Message="Helios requires AMD64 or ARM64 Windows." />
         <!-- WixBundleAction 6 is install. Keep MSI dialogs out of Burn maintenance and removal. -->
         <Chain>
             <MsiPackage Id="SunshineAMD64" InstallCondition="NativeMachine = 34404"

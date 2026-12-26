@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Pipe 48 kHz stereo PCM from an owned Windows process or explicitly selected render endpoint.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

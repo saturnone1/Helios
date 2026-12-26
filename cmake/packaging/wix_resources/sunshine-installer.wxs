@@ -4,8 +4,8 @@
     <StandardDirectory Id="ProgramMenuFolder">
         <Component Id="ApplicationShortcutRoot" Guid="*">
             <Shortcut Id="ApplicationStartMenuShortcutRoot"
-                      Name="Sunshine"
-                      Description="Sunshine Game Stream Host"
+                      Name="Helios"
+                      Description="Helios Game Stream Host"
                       Target="[INSTALL_ROOT]sunshine.exe"
                       Arguments="--shortcut"
                       WorkingDirectory="INSTALL_ROOT"/>
@@ -15,8 +15,8 @@
             <Directory Id="ProgramMenuSunshineFolder" Name="Sunshine">
                 <Component Id="ApplicationShortcut" Guid="*">
                     <Shortcut Id="ApplicationStartMenuShortcut"
-                              Name="Sunshine"
-                              Description="Sunshine Game Stream Host"
+                              Name="Helios"
+                              Description="Helios Game Stream Host"
                               Target="[INSTALL_ROOT]sunshine.exe"
                               Arguments="--shortcut"
                               WorkingDirectory="INSTALL_ROOT"/>
