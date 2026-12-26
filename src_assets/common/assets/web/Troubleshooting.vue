@@ -465,7 +465,10 @@
           </button>
         </div>
         <p>{{ $t('troubleshooting.unpair_desc') }}</p>
-        <div class="alert alert-success d-flex align-items-center" v-if="showApplyMessage">
+        <div v-if="singleUnpairStatus === false" class="alert alert-danger" role="alert">
+          {{ $t('troubleshooting.unpair_all_error') }}
+        </div>
+        <div class="alert alert-success d-flex align-items-center" v-if="singleUnpairStatus === true">
           <check-circle :size="18" class="icon"></check-circle>
           <div><b>{{ $t('_common.success') }}</b> {{ $t('troubleshooting.unpair_single_success') }}</div>
           <button class="btn btn-success ms-auto" @click="clickedApplyBanner">{{ $t('_common.dismiss') }}</button>
@@ -587,7 +590,7 @@
           restartPressed: false,
           restarting: false,
           restartError: null,
-          showApplyMessage: false,
+          singleUnpairStatus: null,
           platform: "",
           gamepadDriver: '',
           unpairAllPressed: false,
@@ -896,17 +899,27 @@
               this.refreshClients();
             });
         },
-        unpairSingle(uuid) {
-          apiFetch("./api/clients/unpair", {
-            method: "POST",
-            headers: {
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ uuid })
-          }).then(() => {
-            this.showApplyMessage = true;
-            this.refreshClients();
-          });
+        /**
+         * @brief Show success only when the server confirms removal of this client.
+         *
+         * @param {string} uuid Paired client identifier.
+         */
+        async unpairSingle(uuid) {
+          this.singleUnpairStatus = null;
+          try {
+            const response = await apiFetch("./api/clients/unpair", {
+              method: "POST",
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ uuid })
+            });
+            this.singleUnpairStatus = response.ok && (await response.json()).status === true;
+          } catch {
+            this.singleUnpairStatus = false;
+            return;
+          }
+          this.refreshClients();
         },
         toggleClient(uuid, enabled) {
           fetch("./api/clients/update", {
@@ -933,7 +946,7 @@
             });
         },
         clickedApplyBanner() {
-          this.showApplyMessage = false;
+          this.singleUnpairStatus = null;
         },
         copyLogs() {
           // Copy the filtered view if a filter is active.

@@ -258,3 +258,34 @@ describe('virtual input troubleshooting', () => {
     wrapper.unmount()
   })
 })
+
+describe('single client unpairing', () => {
+  it.each([
+    ['HTTP error', () => Response.json({ error: 'Disk full' }, { status: 400 })],
+    ['missing client', () => Response.json({ status: false })],
+    ['network error', () => Promise.reject(new Error('offline'))],
+    ['invalid response', () => new Response('invalid')],
+  ])('replaces stale success on %s and recovers after a successful retry', async (_, respond) => {
+    const wrapper = await mountTroubleshooting('linux', 'none')
+    try {
+      fetch.mockResolvedValueOnce(Response.json({ status: true }))
+      await wrapper.vm.unpairSingle('first')
+      await flushPromises()
+      expect(wrapper.text()).toContain('troubleshooting.unpair_single_success')
+      fetch.mockImplementationOnce(async () => respond())
+      await wrapper.vm.unpairSingle('demo')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('troubleshooting.unpair_single_success')
+      expect(wrapper.get('[role="alert"].alert-danger').text()).toContain('troubleshooting.unpair_all_error')
+
+      fetch.mockResolvedValueOnce(Response.json({ status: true }))
+      await wrapper.vm.unpairSingle('demo')
+      await flushPromises()
+      expect(wrapper.text()).toContain('troubleshooting.unpair_single_success')
+      expect(wrapper.text()).not.toContain('troubleshooting.unpair_all_error')
+      expect(fetch).toHaveBeenLastCalledWith('./api/clients/list')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
