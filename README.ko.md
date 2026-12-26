@@ -29,11 +29,12 @@ Windows·Linux 로그인 화면 호스팅, 텍스트 클립보드 교환, 폐쇄
 | ![홈 화면](docs/images/web-ui-ko-home.png) | ![대기 중인 요청 2건이 있는 PIN 연결 화면](docs/images/web-ui-ko-pin.png) |
 | **애플리케이션** | **문제 해결** |
 | ![애플리케이션 화면](docs/images/web-ui-ko-apps.png) | ![문제 해결 화면](docs/images/web-ui-ko-troubleshooting.png) |
-| **설정** | |
-| ![로그인 화면 연결 설정이 있는 설정 화면](docs/images/web-ui-ko-config.png) | |
+| **설정** | **설정 검색** |
+| ![로그인 화면 연결 설정이 있는 설정 화면](docs/images/web-ui-ko-config.png) | ![일치하는 설정을 나열한 설정 검색](docs/images/web-ui-ko-config-search.png) |
 
-PIN 연결 화면에서는 승인을 요청한 대기 기기를 먼저 고른 뒤 PIN을 입력하며, 선택한 요청만 취소할 수 있습니다.
-설정 화면의 로그인 화면 연결 항목은 이 fork가 추가한 것입니다. 다른 언어에는 아직 Sunshine이 남아 있습니다.
+화면은 연결 작업대 구성입니다. 왼쪽 내비게이션, 홈의 호스트 상태 요약, PIN 연결 화면의 대기 요청 목록과 선택한 기기의
+이름·주소, 그 기기에만 적용되는 PIN 입력과 요청 취소가 있습니다. 설정 검색은 일치하는 설정을 나열하고 선택한 항목을
+엽니다. 설정 화면의 로그인 화면 연결 항목은 이 fork가 추가한 것입니다. 다른 언어에는 아직 Sunshine이 남아 있습니다.
 
 ## 주요 기능
 

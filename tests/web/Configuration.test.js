@@ -401,10 +401,44 @@ describe('gamepad input configuration', () => {
 describe('desktop configuration search', () => {
   it('keeps keyboard options discoverable while excluding hidden game and online options', () => {
     const options = Config.computed.allConfigOptions.call({
+      $te: () => true,
       tabs: [{ id: 'input', nameKey: 'input', options: { controller: 'disabled', gamepad_driver: 'none', keyboard: 'enabled', upnp: 'disabled' } }],
       $t: key => key,
     })
     expect(options.map(option => option.key)).toEqual(['keyboard'])
     expect(options[0].tabId).toBe('input')
   })
+})
+
+describe('configuration write failures', () => {
+  it.each([false, true])('reports a failed save when the network rejects or returns an HTTP error (%s)', async http => {
+    vi.stubGlobal('fetch', http ? vi.fn().mockResolvedValue({ ok: false, status: 503 }) : vi.fn().mockRejectedValue(new Error('offline')))
+    const state = { tabs: [], serialize: () => ({}), saved: true }
+    try {
+      expect(await Config.methods.save.call(state)).toBe(false)
+      expect(state.restartError).toBe('config.save_failure')
+      expect(state.saved).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+it('opens the matching settings section and focuses a control inside collapsed details', async () => {
+  const details = document.createElement('details')
+  const input = document.createElement('input')
+  input.id = 'sunshine_name'
+  details.append(input)
+  document.body.append(details)
+  try {
+    const state = { searchQuery: 'name', $nextTick: () => Promise.resolve() }
+    input.scrollIntoView = vi.fn()
+    await Config.methods.openSetting.call(state, { key: input.id, tabId: 'general' })
+    expect(state.currentTab).toBe('general')
+    expect(state.searchQuery).toBe('')
+    expect(details.open).toBe(true)
+    expect(document.activeElement).toBe(input)
+  } finally {
+    details.remove()
+  }
 })

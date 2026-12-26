@@ -32,12 +32,13 @@ addresses); no real host, address or device name appears. Korean captures are in
 | ![Home page](docs/images/web-ui-en-home.png) | ![PIN pairing page with two pending requests](docs/images/web-ui-en-pin.png) |
 | **Applications** | **Troubleshooting** |
 | ![Applications page](docs/images/web-ui-en-apps.png) | ![Troubleshooting page](docs/images/web-ui-en-troubleshooting.png) |
-| **Configuration** | |
-| ![Configuration page with the sign-in screen setting](docs/images/web-ui-en-config.png) | |
+| **Configuration** | **Configuration search** |
+| ![Configuration page with the sign-in screen setting](docs/images/web-ui-en-config.png) | ![Configuration search listing matching settings](docs/images/web-ui-en-config-search.png) |
 
-On the PIN pairing page the operator picks the pending device that is asking for approval before typing its PIN,
-and can cancel only that request. The sign-in screen setting on the Configuration page is written in Korean in
-every language. Other languages still say Sunshine in places.
+The pages use the connection workbench layout: a side navigation, a host status summary on Home, and on the PIN pairing
+page a list of pending requests next to the selected device's name and address, where the operator enters the PIN and can
+cancel only that request. Configuration search lists the matching settings and opens the chosen one. The sign-in screen
+setting on the Configuration page is written in Korean in every language. Other languages still say Sunshine in places.
 
 ## Highlights
 

@@ -1,8 +1,7 @@
 <template>
   <Navbar></Navbar>
-  <div id="content" class="container">
-    <h1 class="my-4">{{ $t('index.welcome') }}</h1>
-    <p>내부망에서 PC 화면과 키보드·마우스를 공유합니다.</p>
+  <div id="content" class="container workbench">
+    <h1>{{ $t('index.host_status') }}</h1>
 
     <!-- Fatal Errors Alert -->
     <div class="alert alert-danger my-4" v-if="fancyLogs.some(x => x.level === 'Fatal')">
@@ -16,7 +15,7 @@
         </ul>
         <RouterLink class="btn btn-danger" to="/troubleshooting#logs">
           <file-text :size="18" class="icon"></file-text>
-          로그 보기
+          {{ $t('troubleshooting.logs') }}
         </RouterLink>
       </div>
     </div>
@@ -32,10 +31,14 @@
       </RouterLink>
     </div>
 
-    <div class="card my-4"><div class="card-body">
-      <h2>설치된 버전: {{ version || '확인 중' }}</h2>
-      <p class="mb-0">내부망 원격 데스크톱 호스트입니다. 연결할 기기의 Moonlight에서 이 PC를 추가한 후 PIN으로 연결하세요.</p>
-    </div></div>
+    <section class="host-summary">
+      <div><h2>{{ $t('index.startup_checks') }}</h2>
+        <strong role="status">{{ $t(checkStatus) }}</strong></div>
+      <div><h2>{{ $t('troubleshooting.driver_installed_version') }}</h2>
+        <strong>{{ version || '—' }}</strong></div>
+      <RouterLink class="btn btn-primary" to="/pin">{{ $t('pin.pin_pairing') }}</RouterLink>
+    </section>
+    <p class="mt-3">{{ $t('index.pair_instructions') }}</p>
 
     <!-- Resources -->
     <div class="my-4">
@@ -51,19 +54,33 @@ import { AlertCircle, AlertTriangle, FileText } from '@lucide/vue'
 
 export default {
   components: { Navbar, ResourceCard, AlertCircle, AlertTriangle, FileText },
-  data() { return { version: '', logs: '', permissions: [] } },
+  data() { return { checked: false, incomplete: false, version: '', logs: '', permissions: [] } },
   /** @brief Read installed configuration, permissions, and logs from the local host only. */
   async created() {
+    /** @brief Reject HTTP failures before interpreting their response as host diagnostics. */
+    const read = async (url, type) => {
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(String(response.status))
+      return response[type]()
+    }
     const results = await Promise.allSettled([
-      fetch('./api/config').then(r => r.json()),
-      fetch('./api/permissions').then(r => r.json()),
-      fetch('./api/logs').then(r => r.text()),
+      read('./api/config', 'json'),
+      read('./api/permissions', 'json'),
+      read('./api/logs', 'text'),
     ])
+    this.checked = true
+    this.incomplete = results.some(r => r.status === 'rejected') || !Array.isArray(results[1].value?.permissions)
     if (results[0].status === 'fulfilled') this.version = results[0].value.version
     if (results[1].status === 'fulfilled') this.permissions = results[1].value.permissions || []
     if (results[2].status === 'fulfilled') this.logs = results[2].value
   },
   computed: {
+    /** @brief Report only checks for which the local endpoints supplied evidence. */
+    checkStatus() {
+      if (!this.checked) return '_common.loading'
+      if (this.missingPermissions.length || this.fancyLogs.length) return 'index.attention'
+      return this.incomplete ? 'index.check_unavailable' : 'index.check_passed'
+    },
     /** @brief Select denied permissions required for screen and input access. */
     missingPermissions() { return this.permissions.filter(p => p.required && p.status !== 'granted' && p.status !== 'on_use') },
     /** @brief Extract fatal startup messages without requiring online diagnostics. */
