@@ -30,7 +30,7 @@ Windows·Linux 로그인 화면 호스팅, 텍스트 클립보드 교환, 폐쇄
 | **설정** | **문제 해결** |
 | ![설정 화면](docs/images/helios-config.png) | ![문제 해결 화면](docs/images/helios-troubleshooting.png) |
 
-캡처는 영어 UI입니다. 새 이름은 영어(`en`) 번역에만 반영했고, 다른 언어에는 아직 Sunshine이 남아 있습니다.
+캡처는 영어 UI입니다. Helios 이름은 영어와 한국어 번역에 반영했고, 다른 언어에는 아직 Sunshine이 남아 있습니다.
 설정·홈 화면의 일부 한국어 문구는 이 fork가 추가한 항목입니다.
 
 ## 주요 기능
@@ -54,7 +54,7 @@ Windows·Linux 로그인 화면 호스팅, 텍스트 클립보드 교환, 폐쇄
 
 | 항목 | Sunshine (원본) | Helios |
 |---|---|---|
-| 이름·아이콘·웹 UI 제목 | Sunshine | Helios (영어 UI 문구, 웹 아이콘·파비콘만) |
+| 이름·아이콘 | Sunshine | 웹 UI(영어·한국어 문구, 제목, 아이콘), 트레이 메뉴·알림, Windows 바로 가기 이름, Linux 실행기 이름, 애플리케이션 아이콘이 Helios. 내부 이름, 경로, 프로토콜, 서비스 이름은 Sunshine 그대로 |
 | 로그인 화면 / 로그인 전 | 설정으로 제공하지 않음 | Windows(서비스), Linux X11(session host)에서 선택 호스팅 |
 | 텍스트 클립보드 교환 | 원본 호스트에 없음 | 페어링된 클라이언트용 Windows·Linux 호스트 측 교환 |
 | 폐쇄망 사용 | 범용 기본값 | `sunshine-offline.conf` 프로필, 오프라인 라이선스·고지 패널 |
@@ -102,6 +102,11 @@ Sunshine 안내서도 그대로 적용됩니다: [시작하기](docs/getting_sta
   Git 리비전이 완전한 대응 소스입니다. 바이너리를 배포하는 사람은 GPL 제6조에 따라 그 소스를 제공해야 합니다(예: 소스
   압축 파일을 함께 배포하거나 정확한 태그 링크를 안내하고 제공을 유지). LICENSE, NOTICE, 타사 고지도 함께 두어야 합니다.
   바이너리에는 FFmpeg 등 별도 조건의 라이브러리가 들어갈 수 있으니 고지 파일을 확인하세요.
+- **바이너리를 배포하기 전에 확인하세요.** 이 빌드가 연결하는 기본 FFmpeg 번들은 `--enable-gpl`과 정적 x264·x265로
+  구성되어 바이너리가 GPL 저작물이 됩니다. 일부 포함 라이브러리와 실제로 쓰는 FFmpeg 번들의 라이선스는 끝까지
+  확인하지 못했고, `libvirtualhid`에는 오픈소스가 아닌 소스 공개형 부분이 있습니다. 먼저
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)의 "Verified" 열과 [licenses/third-party](licenses/third-party)의 원문을
+  읽고 직접 빌드를 확인하세요.
 - 이름: Sunshine과 그 로고는 각 소유자의 것입니다. Helios는 자체 이름과 아이콘을 쓰며 Sunshine 로고를 브랜드로
   쓰지 않습니다. Moonlight, NVIDIA, AMD, Intel, Windows, Steam 등은 호환성 설명에만 쓰입니다.
 

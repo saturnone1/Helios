@@ -32,8 +32,8 @@ made-up data (host name, apps, log lines); no real host, address or device name 
 | ![Configuration page](docs/images/helios-config.png) | ![Troubleshooting page](docs/images/helios-troubleshooting.png) |
 
 Some labels in the Configuration and Home pages are in Korean because the added settings and the closed-network
-profile were written with Korean text. Only the `en` translation is changed for the new name; other languages
-still say Sunshine in places.
+profile were written with Korean text. The Helios name is applied to the English and Korean translations; other
+languages still say Sunshine in places.
 
 ## Highlights
 
@@ -58,7 +58,7 @@ still say Sunshine in places.
 
 | Area | Sunshine (upstream) | Helios |
 |---|---|---|
-| Name, icon, web UI title | Sunshine | Helios (English UI text, web icon and favicon only) |
+| Name and icons | Sunshine | Helios in the web UI (English and Korean text, title, icons), tray menu and notifications, Windows shortcut names, Linux launcher name, and the application icons. Internal names, paths, protocol and service names stay as in Sunshine |
 | Sign-in screen / before login | Not provided as a setting | Optional hosting on Windows (service) and Linux X11 (session host) |
 | Text clipboard exchange | Not in the upstream host | Windows and Linux host-side exchange for paired clients |
 | Closed-network use | General-purpose defaults | `sunshine-offline.conf` profile, offline license and notice panel |
@@ -110,6 +110,11 @@ Rust. It is not wired into the CMake build or CI, it does not replace the C++ ho
   a binary must offer that source under section 6 of the GPL (for example, ship the source archive with it or link
   to the exact tag, and keep this offer valid), and must keep LICENSE, NOTICE and the third-party notices with it.
   Binaries may also contain FFmpeg and other libraries under their own terms; see the notices file.
+- **Check before you distribute a binary.** The default FFmpeg bundle this build links is configured with
+  `--enable-gpl` and static x264 and x265, so the binary is a GPL work. The licenses of some bundled libraries and
+  of the FFmpeg bundle you actually use were not fully verified, and `libvirtualhid` includes source-available
+  parts that are not open source. Read the "Verified" column of [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+  and the texts in [licenses/third-party](licenses/third-party), and check your own build, first.
 - Names: Sunshine and its logo belong to their owners. Helios uses its own name and icon and does not use the
   Sunshine logo as its brand. Moonlight, NVIDIA, AMD, Intel, Windows, Steam and other names appear only to describe
   compatibility.

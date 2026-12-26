@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import en from '../../src_assets/common/assets/web/public/assets/locale/en.json'
+import ko from '../../src_assets/common/assets/web/public/assets/locale/ko.json'
 
 const webRoot = resolve(process.cwd(), 'src_assets/common/assets/web')
 
@@ -29,5 +30,20 @@ describe('Helios display branding', () => {
     expect(en.troubleshooting.restart_sunshine).toBe('Restart Helios')
     expect(en.config.h263p_mode_desc).toContain('Sunshine codec extension')
     expect(en.troubleshooting.permission_local_network_help).toContain('Sunshine')
+  })
+
+  it('uses Helios in Korean headings while keeping the codec extension and OS-listed names', () => {
+    expect(ko.index.welcome).toContain('Helios')
+    expect(ko.welcome.greeting).toContain('Helios')
+    expect(ko.troubleshooting.restart_sunshine).toContain('Helios')
+    expect(ko.config.h263p_mode_desc).toContain('Sunshine')
+    expect(ko.troubleshooting.permission_local_network_help).toContain('Sunshine')
+  })
+
+  it('ships the Helios tray state icons under the names the host serves', () => {
+    for (const name of ['sunshine-playing', 'sunshine-pausing', 'sunshine-locked']) {
+      const svg = readFileSync(resolve(webRoot, `public/images/${name}.svg`), 'utf8')
+      expect(svg).toContain('aria-label="Helios"')
+    }
   })
 })
