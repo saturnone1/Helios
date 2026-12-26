@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Helios</title>
+  <defs>
+    <radialGradient id="sky" cx=".48" cy=".42" r=".73">
+      <stop offset="0" stop-color="#734522"/>
+      <stop offset="0.333" stop-color="#382d25"/>
+      <stop offset="0.667" stop-color="#212529"/>
+      <stop offset="1" stop-color="#131619"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3ae"/>
+      <stop offset="0.333" stop-color="#ffc400"/>
+      <stop offset="0.667" stop-color="#ff9d00"/>
+      <stop offset="1" stop-color="#df7320"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".45" cy=".32" r=".7">
+      <stop offset="0" stop-color="#fffde0"/>
+      <stop offset="0.333" stop-color="#ffe87d"/>
+      <stop offset="0.667" stop-color="#ffc400"/>
+      <stop offset="1" stop-color="#fd7e14"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="59" fill="url(#sky)" stroke="#ffc400" stroke-opacity=".27" stroke-width="2"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(-90 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(-60 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(-30 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(0 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(30 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(60 128 127)"/>
+  <path fill="url(#gold)" d="M128 22L144 76H112Z" transform="rotate(90 128 127)"/>
+  <path fill="url(#gold)" d="M77 151A57 57 0 1 1 179 151L168 154A48 48 0 1 0 88 154Z"/>
+  <circle cx="128" cy="125" r="39" fill="url(#sun)" stroke="#ffe380" stroke-width="2"/>
+  <path fill="#ffc400" d="M19 142L91 163L83 183Q28 179 19 142 M39 183L82 193V209Q52 209 39 183Z"/>
+  <path fill="#ffc400" d="M19 142L91 163L83 183Q28 179 19 142 M39 183L82 193V209Q52 209 39 183Z" transform="translate(256 0) scale(-1 1)"/>
+  <circle cx="128" cy="192" r="38" fill="#32241b"/>
+  <circle cx="128" cy="192" r="28" fill="none" stroke="#ffb70b" stroke-width="14"/>
+  <circle cx="128" cy="192" r="9" fill="#fff3ae"/>
+</svg>
