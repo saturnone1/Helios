@@ -1,12 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Helios">
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<svg aria-label="Helios" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Helios</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#14306b"/><stop offset="1" stop-color="#070f26"/></linearGradient>
-    <radialGradient id="disc" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff2b8"/><stop offset="0.55" stop-color="#ffc83d"/><stop offset="1" stop-color="#e8890c"/></radialGradient>
+    <radialGradient id="sky" cx=".48" cy=".42" r=".73">
+      <stop offset="0" stop-color="#734522"/>
+      <stop offset="0.333" stop-color="#382d25"/>
+      <stop offset="0.667" stop-color="#212529"/>
+      <stop offset="1" stop-color="#131619"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3ae"/>
+      <stop offset="0.333" stop-color="#ffc400"/>
+      <stop offset="0.667" stop-color="#ff9d00"/>
+      <stop offset="1" stop-color="#df7320"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".45" cy=".32" r=".7">
+      <stop offset="0" stop-color="#fffde0"/>
+      <stop offset="0.333" stop-color="#ffe87d"/>
+      <stop offset="0.667" stop-color="#ffc400"/>
+      <stop offset="1" stop-color="#fd7e14"/>
+    </radialGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <g fill="#ffc83d"><polygon points="128.0,12.0 119.0,54.6 137.0,54.6"/><polygon points="165.5,37.5 149.0,57.0 163.3,63.0"/><polygon points="210.0,46.0 173.6,69.7 186.3,82.4"/><polygon points="218.5,90.5 193.0,92.7 199.0,107.0"/><polygon points="244.0,128.0 201.4,119.0 201.4,137.0"/><polygon points="218.5,165.5 199.0,149.0 193.0,163.3"/><polygon points="210.0,210.0 186.3,173.6 173.6,186.3"/><polygon points="165.5,218.5 163.3,193.0 149.0,199.0"/><polygon points="128.0,244.0 137.0,201.4 119.0,201.4"/><polygon points="90.5,218.5 107.0,199.0 92.7,193.0"/><polygon points="46.0,210.0 82.4,186.3 69.7,173.6"/><polygon points="37.5,165.5 63.0,163.3 57.0,149.0"/><polygon points="12.0,128.0 54.6,137.0 54.6,119.0"/><polygon points="37.5,90.5 57.0,107.0 63.0,92.7"/><polygon points="46.0,46.0 69.7,82.4 82.4,69.7"/><polygon points="90.5,37.5 92.7,63.0 107.0,57.0"/></g>
-  <circle cx="128" cy="128" r="62" fill="url(#disc)"/>
-  <circle cx="128" cy="128" r="62" fill="none" stroke="#fff6d6" stroke-opacity="0.55" stroke-width="3"/>
-  <circle cx="128" cy="128" r="46" fill="none" stroke="#a85a00" stroke-opacity="0.35" stroke-width="3"/>
-<circle cx="196" cy="196" r="54" fill="#d9822b" stroke="#fff" stroke-width="6"/><rect x="178" y="172" width="13" height="48" rx="3" fill="#fff"/><rect x="201" y="172" width="13" height="48" rx="3" fill="#fff"/>
+  <rect x="2" y="2" width="252" height="252" rx="59" fill="url(#sky)" stroke="#ffc400" stroke-opacity=".27" stroke-width="2"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(-90.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(-90.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(-67.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(-67.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(-45.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(-45.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(-22.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(-22.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(0.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(0.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(22.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(22.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(45.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(45.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(67.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(67.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(90.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(90.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M77 151A57 57 0 1 1 179 151L168 154A48 48 0 1 0 88 154Z"/>
+  <circle cx="128" cy="125" r="39" fill="url(#sun)" stroke="#ffe380" stroke-width="2"/>
+  <path fill="#fffbe4" d="M93 122A35 35 0 0 1 163 122Q156 97 128 97Q100 97 93 122" opacity=".45"/>
+  <path fill="url(#gold)" d="M27 141L80 157Q88 159 95 173L91 183L83 170Q79 166 47 162Q32 159 27 141Z M37 168L80 173L86 183L56 183Q44 183 37 168Z M54 190L87 187L89 195Q69 206 54 190Z M74 205L90 199L93 209Q82 211 74 205Z"/>
+  <path fill="#fff0a1" d="M27 141L80 157Q88 159 95 173Q87 163 78 162Z M37 168L80 173L82 176Z"/>
+  <path fill="url(#gold)" d="M27 141L80 157Q88 159 95 173L91 183L83 170Q79 166 47 162Q32 159 27 141Z M37 168L80 173L86 183L56 183Q44 183 37 168Z M54 190L87 187L89 195Q69 206 54 190Z M74 205L90 199L93 209Q82 211 74 205Z" transform="translate(256 0) scale(-1 1)"/>
+  <path fill="#fff0a1" d="M27 141L80 157Q88 159 95 173Q87 163 78 162Z M37 168L80 173L82 176Z" transform="translate(256 0) scale(-1 1)"/>
+  <circle cx="128" cy="192" r="38" fill="#32241b"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(0 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(45 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(90 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(135 128 192)"/>
+  <circle cx="128" cy="192" r="29" fill="none" stroke="url(#gold)" stroke-width="8"/>
+  <circle cx="128" cy="192" r="11" fill="url(#gold)"/>
+  <circle cx="128" cy="192" r="5" fill="#452913"/>
+  <circle cx="196" cy="196" r="54" fill="#d9822b" stroke="#fff" stroke-width="6"/><rect x="178" y="172" width="13" height="48" rx="3" fill="#fff"/><rect x="201" y="172" width="13" height="48" rx="3" fill="#fff"/>
 </svg>
