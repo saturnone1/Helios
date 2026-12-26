@@ -4,6 +4,7 @@
       <div class="container-fluid">
         <RouterLink class="navbar-brand" to="/" title="Helios">
           <img src="/images/logo-sunshine-45.png" height="36" alt="Helios">
+          <span class="workbench-brand" aria-hidden="true">Helios</span>
         </RouterLink>
         <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
                 aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">

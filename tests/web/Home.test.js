@@ -8,9 +8,9 @@ import Home from '../../src_assets/common/assets/web/Home.vue'
 async function mountHome({ permissions = [], logs = '', failures = [], omitPermissions = false } = {}) {
   vi.stubGlobal('fetch', vi.fn(async url => {
     if (failures.includes(url)) throw new Error('local endpoint unavailable')
-    if (url === './api/config') return { json: async () => ({ version: '2026.927.1200' }) }
-    if (url === './api/permissions') return { json: async () => omitPermissions ? {} : { permissions } }
-    if (url === './api/logs') return { text: async () => logs }
+    if (url === './api/config') return { ok: true, json: async () => ({ version: '2026.927.1200' }) }
+    if (url === './api/permissions') return { ok: true, json: async () => omitPermissions ? {} : { permissions } }
+    if (url === './api/logs') return { ok: true, text: async () => logs }
     throw new Error(`Unexpected outbound request: ${url}`)
   }))
   const wrapper = mount(Home, { global: { mocks: { $t: key => key }, stubs: { RouterLink: true } } })
@@ -21,8 +21,9 @@ afterEach(() => vi.unstubAllGlobals())
 describe('closed-network desktop home', () => {
   it('shows the installed version and contacts local APIs only', async () => {
     const wrapper = await mountHome()
+    expect(wrapper.vm.checkStatus).toBe('index.check_passed')
     expect(wrapper.text()).toContain('2026.927.1200')
-    expect(wrapper.text()).toContain('내부망 원격 데스크톱')
+    expect(wrapper.text()).toContain('index.pair_instructions')
     expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual(['./api/config', './api/logs', './api/permissions'])
     expect(wrapper.findAll('a[href^="http"]').length).toBe(0)
     wrapper.unmount()
@@ -40,13 +41,15 @@ describe('closed-network desktop home', () => {
   })
   it('keeps fatal startup errors visible without online diagnostics', async () => {
     const wrapper = await mountHome({ logs: '[time] Info: ready\n[time] Fatal: capture unavailable\n[time] Fatal: input unavailable' })
+    expect(wrapper.vm.checkStatus).toBe('index.attention')
     expect(wrapper.findAll('.alert-danger li')).toHaveLength(2)
     expect(wrapper.text()).toContain('capture unavailable')
     wrapper.unmount()
   })
   it.each(['./api/config', './api/permissions', './api/logs'])('preserves the page when %s fails', async endpoint => {
     const wrapper = await mountHome({ failures: [endpoint] })
-    expect(wrapper.text()).toContain('내부망 원격 데스크톱')
+    expect(wrapper.text()).toContain('index.pair_instructions')
+    expect(wrapper.vm.checkStatus).toBe('index.check_unavailable')
     expect(fetch).toHaveBeenCalledTimes(3)
     wrapper.unmount()
   })

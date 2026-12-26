@@ -1,57 +1,44 @@
 <template>
-  <Navbar></Navbar>
-  <div id="content" class="container">
-    <h1 class="my-4 text-center">{{ $t('pin.pin_pairing') }}</h1>
-    <form class="form d-flex flex-column align-items-center" id="form" @submit.prevent="submitPairing('POST')">
-      <div class="card flex-column d-flex p-4 mb-4">
-        <div class="input-group mt-2">
-          <label for="pairing-input" class="visually-hidden">{{ $t('pin.select_pairing') }}</label>
-          <span class="input-group-text">
-            <user-round-search :size="18" class="icon"></user-round-search>
-          </span>
-          <select v-model="selectedPairingId" class="form-select" id="pairing-input" :disabled="submitting" required>
-            <option disabled value="">
-              {{ pendingPairings.length ? $t('pin.select_pairing') : $t('pin.no_pending_pairings') }}
-            </option>
-            <option v-for="pairing in pendingPairings" :key="pairing.id" :value="pairing.id">
-              {{ pairing.name || $t('pin.unknown_device') }} — {{ pairing.address || $t('pin.unknown_address') }}
-            </option>
-          </select>
-          <button
-            type="button"
-            class="btn btn-outline-danger"
-            :disabled="submitting || !selectedPairingId"
-            :title="$t('pin.cancel_pairing')"
-            @click="submitPairing('DELETE')"
-          >
-            <x :size="18" class="icon"></x>
-          </button>
-        </div>
-        <div class="input-group mt-2">
-          <label for="pin-input" class="visually-hidden">{{ $t('navbar.pin') }}</label>
-          <span class="input-group-text">
-            <hash :size="18" class="icon"></hash>
-          </span>
-          <input v-model="pin" type="text" pattern="\d{4}" maxlength="4" inputmode="numeric" :placeholder="`${$t('navbar.pin')}`" id="pin-input" class="form-control" :disabled="submitting" required />
-        </div>
-        <div class="input-group my-4">
-          <label for="name-input" class="visually-hidden">{{ $t('pin.device_name') }}</label>
-          <span class="input-group-text">
-            <monitor :size="18" class="icon"></monitor>
-          </span>
-          <input v-model="name" type="text" :placeholder="`${$t('pin.device_name')}`" id="name-input" class="form-control" :disabled="submitting" required />
-        </div>
-        <button type="submit" class="btn btn-primary" :disabled="submitting">
-          <forward :size="18" class="icon"></forward>
-          {{ $t('pin.send') }}
-        </button>
-      </div>
-      <div class="alert alert-warning">
-        <b>{{ $t('_common.warning') }}</b> {{ $t('pin.warning_msg') }}
-      </div>
-      <div v-if="status" :class="`alert alert-${status.type}`" role="alert">{{ status.message }}</div>
-    </form>
-  </div>
+  <Navbar />
+  <main id="content" class="container workbench">
+    <h1>{{ $t('pin.pin_pairing') }}</h1>
+    <div class="pairing-workspace">
+      <section class="request-list" role="radiogroup" aria-labelledby="requests-heading">
+        <h2 id="requests-heading">{{ $t('pin.requests') }} <span class="request-count">{{ pendingPairings.length }}</span></h2>
+        <p v-if="loadFailed" class="alert alert-danger" role="alert">{{ $t('pin.load_failure') }}</p>
+        <p v-else-if="!loaded" role="status">{{ $t('_common.loading') }}</p>
+        <p v-else-if="!pendingPairings.length" role="status">{{ $t('pin.no_pending_pairings') }}</p>
+        <label v-for="pairing in pendingPairings" :key="pairing.id" class="request-row">
+          <input type="radio" name="pairing" :disabled="submitting" :value="pairing.id" v-model="selectedPairingId">
+          <span><strong>{{ pairing.name || $t('pin.unknown_device') }}</strong>
+            <small>{{ pairing.address || $t('pin.unknown_address') }}</small></span>
+        </label>
+      </section>
+      <form id="form" class="pairing-detail" :class="{ 'queue-idle': !selectedRequest }" @submit.prevent="submitPairing('POST')">
+        <header v-if="selectedRequest || pendingPairings.length" class="request-identity" aria-live="polite">
+          <span class="device-icon"><Monitor :size="24" aria-hidden="true" /></span>
+          <div>
+            <span class="request-state">{{ selectedRequest ? $t('pin.awaiting_approval') : $t('pin.approval') }}</span>
+            <h2>{{ selectedRequest ? (selectedRequest.name || $t('pin.unknown_device')) : $t('pin.select_pairing') }}</h2>
+            <small v-if="selectedRequest">{{ selectedRequest.address || $t('pin.unknown_address') }}</small>
+          </div>
+        </header>
+        <p v-else-if="loaded && !loadFailed" class="queue-instruction">{{ $t('pin.start_request') }}</p>
+        <fieldset v-if="selectedRequest" :disabled="loadFailed || submitting">
+          <label for="pin-input">{{ $t('navbar.pin') }}</label>
+          <input v-model="pin" type="text" pattern="\d{4}" maxlength="4" inputmode="numeric" placeholder="0000" id="pin-input" class="form-control" required>
+          <label for="name-input">{{ $t('pin.device_name') }}</label>
+          <input v-model="name" type="text" id="name-input" class="form-control" required>
+          <p class="pairing-warning"><ShieldAlert :size="17" aria-hidden="true" />{{ $t('pin.warning_msg') }}</p>
+          <div class="pairing-actions">
+            <button type="submit" class="btn btn-primary">{{ $t('pin.approval') }}</button>
+            <button type="button" class="btn btn-outline-secondary" @click="submitPairing('DELETE')">{{ $t('pin.cancel_pairing') }}</button>
+          </div>
+        </fieldset>
+        <div v-if="status" :class="`alert alert-${status.type} mt-3`" role="status">{{ status.message }}</div>
+      </form>
+    </div>
+  </main>
 </template>
 
 <script>
@@ -61,8 +48,7 @@
     Forward,
     Hash,
     Monitor,
-    UserRoundSearch,
-    X,
+    ShieldAlert,
   } from '@lucide/vue'
 
   /**
@@ -107,13 +93,14 @@
       Forward,
       Hash,
       Monitor,
-      UserRoundSearch,
-      X,
+      ShieldAlert,
     },
     inject: ['i18n'],
     data() {
       return {
         name: '',
+        loaded: false,
+        loadFailed: false,
         pendingPairings: [],
         pin: '',
         refreshId: 0,
@@ -123,6 +110,18 @@
         status: null,
         submitting: false,
       };
+    },
+    watch: {
+      selectedPairingId() {
+        this.pin = '';
+        this.name = '';
+      }
+    },
+    computed: {
+      /** @brief Show the identity of the request targeted by the approval form. */
+      selectedRequest() {
+        return this.pendingPairings.find(request => request.id === this.selectedPairingId);
+      },
     },
     mounted() {
       this.loadPendingPairings();
@@ -147,8 +146,11 @@
           if (refreshId <= this.appliedRefreshId) {
             return;
           }
+          this.loaded = true;
+          this.loadFailed = false;
           this.pendingPairings = body.pairings || [];
           if (!this.pendingPairings.some((pairing) => pairing.id === this.selectedPairingId)) {
+            if (this.selectedPairingId) this.status = {type: 'warning', message: this.i18n.t('pin.request_ended')};
             this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
           }
           this.appliedRefreshId = refreshId;
@@ -157,7 +159,7 @@
             return;
           }
           console.error('Failed to load pending pairing requests', error);
-          this.status ??= {type: 'danger', message: this.i18n.t('pin.load_failure')};
+          this.loadFailed = true;
         }
       },
 
@@ -166,7 +168,7 @@
        * @param {'POST'|'DELETE'} method Pairing operation.
        */
       async submitPairing(method) {
-        if (this.submitting) {
+        if (this.submitting || this.loadFailed) {
           return;
         }
         if (!this.selectedPairingId) {

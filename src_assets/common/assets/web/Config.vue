@@ -1,7 +1,7 @@
 <template>
   <Navbar></Navbar>
-  <div id="content" class="container">
-    <div class="my-4">
+  <div id="content" class="container workbench">
+    <div class="config-intro">
       <h1>{{ $t('config.configuration') }}</h1>
       <p>{{ $t('config.configuration_desc') }}</p>
     </div>
@@ -15,34 +15,40 @@
         </span>
         <input
           id="config-search"
-          type="text"
           class="form-control"
           v-model="searchQuery"
           :placeholder="$t('config.search_options')"
-          @input="handleSearch"
-          list="config-options"
+          type="search"
+          @keydown.enter.prevent="searchResults.length && openSetting(searchResults[0])"
         />
       </div>
-      <datalist id="config-options">
-        <option v-for="option in allConfigOptions" :key="option.key" :value="option.label">
-          {{ option.tab }} - {{ option.label }}
-        </option>
-      </datalist>
-      <span v-if="searchQuery && searchResults.length === 0" class="text-muted small flex-shrink-0">
-        No results found for "{{ searchQuery }}"
+      <span v-if="searchQuery && searchResults.length === 0" role="status" class="text-muted small flex-shrink-0">
+        {{ $t('config.no_matches', { query: searchQuery }) }}
       </span>
-      <span v-else-if="searchQuery" class="text-muted small flex-shrink-0">
-        Found {{ searchResults.length }} result(s)
+      <span v-else-if="searchQuery" role="status" class="text-muted small flex-shrink-0">
+        {{ $t('config.matches', { count: searchResults.length }) }}
       </span>
+      <ul v-if="searchResults.length" class="setting-results">
+        <li v-for="result in searchResults" :key="result.tabId + result.key">
+          <button type="button" @click="openSetting(result)">
+            <strong>{{ result.label }}</strong><small>{{ result.tab }}</small>
+          </button>
+        </li>
+      </ul>
     </div>
 
     <div class="form" v-if="config">
       <div class="config-layout">
         <!-- Sidebar navigation -->
         <nav class="config-nav">
+          <label class="config-section-picker">{{ $t('config.section') }}
+            <select v-model="currentTab" class="form-select">
+              <option v-for="tab in tabs" :key="tab.id" :value="tab.id">{{ $t(tab.nameKey) }}</option>
+            </select>
+          </label>
           <ul class="nav config-nav-list">
             <li class="nav-item" v-for="tab in generalTabs" :key="tab.id">
-              <button type="button" class="nav-link" :class="{'active': tab.id === currentTab}"
+              <button type="button" class="nav-link" :aria-current="tab.id === currentTab ? 'true' : undefined" :class="{'active': tab.id === currentTab}"
                 @click="currentTab = tab.id">
                 <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
                 {{ $t(tab.nameKey) }}
@@ -53,7 +59,7 @@
             <div class="config-nav-heading">{{ $t('config.encoders') }}</div>
             <ul class="nav config-nav-list">
               <li class="nav-item" v-for="tab in encoderTabs" :key="tab.id">
-                <button type="button" class="nav-link" :class="{'active': tab.id === currentTab}"
+                <button type="button" class="nav-link" :aria-current="tab.id === currentTab ? 'true' : undefined" :class="{'active': tab.id === currentTab}"
                   @click="currentTab = tab.id">
                   <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
                   {{ $t(tab.nameKey) }}
@@ -61,27 +67,16 @@
               </li>
             </ul>
           </template>
-
-          <div class="config-actions">
-            <button class="btn btn-primary" :disabled="restarting" @click="save">
-              <save :size="18" class="icon"></save>
-              {{ $t('_common.save') }}
-            </button>
-            <button class="btn btn-success" :disabled="restarting" @click="apply" v-if="saved && !restarted">
-              <check :size="18" class="icon"></check>
-              {{ $t('_common.apply') }}
-            </button>
-          </div>
         </nav>
 
         <!-- Tab content -->
-        <div class="config-content">
+        <div class="config-content" ref="content">
           <div v-if="restartError" class="alert alert-danger" role="alert">{{ $t(restartError) }}</div>
           <div v-if="restarting" class="alert alert-info" role="status">{{ $t('config.restart_wait') }}</div>
-          <div class="alert alert-success mb-4" v-if="saved && !restarted && !restarting">
+          <div role="status" class="alert alert-success mb-4" v-if="saved && !restarted && !restarting">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.apply_note') }}
           </div>
-          <div class="alert alert-success mb-4" v-if="restarted">
+          <div role="status" class="alert alert-success mb-4" v-if="restarted">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.restart_note') }}
           </div>
 
@@ -135,6 +130,16 @@
         :config="config"
         :platform="platform">
       </container-encoders>
+          <div class="config-actions">
+            <button class="btn" :class="saved ? 'btn-outline-secondary' : 'btn-primary'" :disabled="restarting" @click="save">
+              <save :size="18" class="icon"></save>
+              {{ $t('_common.save') }}
+            </button>
+            <button class="btn btn-primary" :disabled="restarting" @click="apply" v-if="saved && !restarted">
+              <check :size="18" class="icon"></check>
+              {{ $t('_common.apply') }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -263,7 +268,7 @@
           Object.keys(tab.options).filter(key => !DESKTOP_HIDDEN_OPTIONS.has(key)).forEach(key => {
             options.push({
               key: key,
-              label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
+              label: this.$te("config." + key) ? this.$t("config." + key) : key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
               tab: this.$t(tab.nameKey),
               tabId: tab.id
             });
@@ -414,66 +419,20 @@
           this.restarting = false;
         }
       },
-      handleSearch() {
-        // Clear all highlighting
-        document.querySelectorAll('.config-search-highlight').forEach(el => {
-          el.classList.remove('config-search-highlight');
-        });
-
-        if (!this.searchQuery) {
-          // Show all form groups when search is cleared
-          document.querySelectorAll('.mb-3').forEach(el => {
-            el.style.display = '';
-          });
-          return;
-        }
-
-        const results = this.searchResults;
-
-        if (results.length === 0) {
-          return;
-        }
-
-        // Switch to the tab of the first result
-        if (results.length > 0 && results[0].tabId !== this.currentTab) {
-          this.currentTab = results[0].tabId;
-        }
-
-        // Wait for tab content to render
-        this.$nextTick(() => {
-          // Hide all form groups first
-          document.querySelectorAll('.config-page .mb-3').forEach(el => {
-            el.style.display = 'none';
-          });
-
-          // Show only matching elements
-          results.forEach(result => {
-            const element = document.getElementById(result.key);
-
-            if (element) {
-              // Show the element's container
-              const container = element.closest('.mb-3');
-              if (container) {
-                container.style.display = '';
-              }
-            }
-          });
-
-          // Scroll to and highlight the first result
-          if (results.length > 0) {
-            const firstElement = document.getElementById(results[0].key);
-            if (firstElement) {
-              const container = firstElement.closest('.mb-3');
-              if (container) {
-                container.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                container.classList.add('config-search-highlight');
-                setTimeout(() => {
-                  container.classList.remove('config-search-highlight');
-                }, 3000);
-              }
-            }
+      /** @brief Open a search match in its section and move keyboard focus to the editor. */
+      async openSetting(result) {
+        this.currentTab = result.tabId;
+        this.searchQuery = '';
+        await this.$nextTick();
+        const element = document.getElementById(result.key) || this.$refs.content;
+        if (element) {
+          for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+            if (parent.tagName === 'DETAILS') parent.open = true;
           }
-        });
+          if (element.tabIndex < 0) element.tabIndex = -1;
+          element.focus({ preventScroll: true });
+          element.scrollIntoView({ block: 'center' });
+        }
       },
     },
     mounted() {

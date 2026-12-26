@@ -108,6 +108,10 @@
     "working_dir_desc": "The working directory that should be passed to the process. For example, some applications use the working directory to search for configuration files. If not set, Helios will default to the parent directory of the command"
   },
   "config": {
+    "matches": "Matches: {count}",
+    "section": "Settings section",
+    "save_failed": "Could not save these settings. Try again.",
+    "no_matches": "No settings match “{query}”.",
     "adapter_name": "Adapter Name",
     "adapter_name_desc_linux_1": "Manually specify a GPU to use for capture.",
     "adapter_name_desc_linux_2": "to find all devices capable of VAAPI",
@@ -523,6 +527,12 @@
     "web_ui_base_path_desc": "Path prefix under which a reverse proxy serves the Web UI, for example /sunshine/. The proxy must forward the prefix unchanged. Direct access without the prefix keeps working. Leave empty to serve the Web UI only from the root."
   },
   "index": {
+    "startup_checks": "Startup checks",
+    "check_passed": "Checks passed",
+    "check_unavailable": "Checks incomplete",
+    "attention": "Needs attention",
+    "host_status": "Host status",
+    "pair_instructions": "Add this PC in Moonlight, then open PIN pairing to approve the connection.",
     "permissions_missing_title": "Helios needs permissions",
     "permissions_missing_desc": "Grant the missing access to enable streaming and input. Helios restarts after it detects all required access.",
     "permissions_review": "Review Permissions",
@@ -613,6 +623,10 @@
     "success_msg": "Password has been changed successfully! This page will reload soon, your browser will ask you for the new credentials."
   },
   "pin": {
+    "start_request": "Open Moonlight and select this host to start pairing. The device will appear in the request list.",
+    "awaiting_approval": "Awaiting approval",
+    "approval": "Approve device",
+    "requests": "Pairing requests",
     "cancel_failure": "The pairing request could not be cancelled",
     "cancel_pairing": "Cancel selected pairing request",
     "cancel_success": "Pairing request cancelled",

@@ -35,6 +35,7 @@ beforeEach(async () => {
   }))
   wrapper = mount(Pin, { global: { mocks: { $t: t }, provide: { i18n: { t } } } })
   await flushPromises()
+  await wrapper.get('input[type="radio"]').setValue()
   await wrapper.get('#pin-input').setValue('0123')
   await wrapper.get('#name-input').setValue('My phone')
 })
@@ -56,7 +57,7 @@ describe('PIN pairing', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.pair_success')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.pair_success')
     expect(fetch).toHaveBeenNthCalledWith(3, tokenUrl, expect.objectContaining({
       cache: 'no-store', mode: 'same-origin', redirect: 'error',
     }))
@@ -79,7 +80,7 @@ describe('PIN pairing', () => {
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
       body: JSON.stringify({ pairing_id: pairing.id }),
     })
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.cancel_success')
   })
 
   it('releases the form after cancellation even if the refresh stalls', async () => {
@@ -89,25 +90,24 @@ describe('PIN pairing', () => {
       .mockReturnValueOnce(refresh.promise)
       .mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
 
-    const cancel = wrapper.get('button[type="button"]')
-    await cancel.trigger('click')
+    await wrapper.get('button[type="button"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
-    expect(wrapper.get('#pairing-input').element.disabled).toBe(false)
-    expect(wrapper.find(`option[value="${pairing.id}"]`).exists()).toBe(false)
-    expect(cancel.element.disabled).toBe(true)
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.cancel_success')
+    expect(wrapper.find(`input[value="${pairing.id}"]`).exists()).toBe(false)
+    expect(wrapper.find('fieldset').exists()).toBe(false)
 
     vi.advanceTimersByTime(2000)
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
-    expect(cancel.element.disabled).toBe(false)
+    expect(wrapper.get(`input[value="${tablet.id}"]`).element.disabled).toBe(false)
+    expect(wrapper.vm.selectedPairingId).toBe(tablet.id)
+    expect(wrapper.get('button[type="button"]').element.disabled).toBe(false)
 
     refresh.resolve(Response.json({ pairings: [] }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.vm.selectedPairingId).toBe(tablet.id)
   })
 
-  it('preserves a newer selection when the original approval finishes', async () => {
+  it('selects a sole new request without losing the approval result', async () => {
     const pending = Promise.withResolvers()
     const refresh = Promise.withResolvers()
     fetch.mockReturnValueOnce(pending.promise)
@@ -120,7 +120,9 @@ describe('PIN pairing', () => {
     await flushPromises()
     pending.resolve(Response.json({ csrf_token: token }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.vm.selectedPairingId).toBe(tablet.id)
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.pair_success')
+    expect(wrapper.get(`input[value="${tablet.id}"]`).element.disabled).toBe(false)
     expect(wrapper.get('button[type="button"]').element.disabled).toBe(false)
     refresh.resolve(Response.json({ pairings: [tablet] }))
     await flushPromises()
@@ -137,14 +139,25 @@ describe('PIN pairing', () => {
       vi.advanceTimersByTime(2000)
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+      expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_failure')
 
       poll.resolve(Response.error())
       await flushPromises()
-      expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+      expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_failure')
     } finally {
       log.mockRestore()
     }
+  })
+
+  it('clears the selection and its entries when the selected request ends', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ pairings: [] }))
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_ended')
+    expect(wrapper.vm.selectedPairingId).toBe('')
+    expect(wrapper.vm.pin).toBe('')
+    expect(wrapper.vm.name).toBe('')
+    expect(wrapper.find('#pin-input').exists()).toBe(false)
   })
 
   it('reports a failure from the current poll', async () => {
@@ -153,7 +166,8 @@ describe('PIN pairing', () => {
       fetch.mockResolvedValueOnce(Response.error())
       vi.advanceTimersByTime(2000)
       await flushPromises()
-      expect(wrapper.get('[role="alert"]').text()).toBe('pin.load_failure')
+      expect(wrapper.get('.request-list .alert').text()).toBe('pin.load_failure')
+      expect(wrapper.get('fieldset').element.disabled).toBe(true)
     } finally {
       log.mockRestore()
     }
@@ -172,11 +186,12 @@ describe('PIN pairing', () => {
 
     poll.resolve(result === 'success' ? Response.json({ pairings: [pairing] }) : Response.error())
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
-    expect(wrapper.get('#pairing-input').element.value).toBe('')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.cancel_success')
+    expect(wrapper.vm.selectedPairingId).toBe('')
     refresh.resolve(Response.json({ pairings: [tablet] }))
     await flushPromises()
-    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.vm.selectedPairingId).toBe(tablet.id)
+    expect(wrapper.find(`input[value="${tablet.id}"]`).exists()).toBe(true)
   })
 
   it.each([
@@ -192,7 +207,7 @@ describe('PIN pairing', () => {
     await flushPromises()
 
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([pinUrl, tokenUrl])
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_failure')
     expect(wrapper.get('#pin-input').element.value).toBe('0123')
     expect(wrapper.get('button[type="submit"]').element.disabled).toBe(false)
   })
@@ -202,8 +217,7 @@ describe('PIN pairing', () => {
     fetch.mockReturnValueOnce(pending.promise)
     await wrapper.get('form').trigger('submit')
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.get('button[type="button"]').element.disabled).toBe(true)
-    expect(wrapper.get('button[type="submit"]').element.disabled).toBe(true)
+    expect(wrapper.get('fieldset').element.disabled).toBe(true)
     await wrapper.setData({ selectedPairingId: 'another-device' })
     pending.resolve(Response.json({ csrf_token: token }))
     await flushPromises()
@@ -219,15 +233,15 @@ describe('PIN pairing', () => {
     await flushPromises()
 
     expect(notifyKey.error).toHaveBeenCalledOnce()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_failure')
     expect(fetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1)
     expect(wrapper.get('#pin-input').element.value).toBe('0123')
   })
 
   it('requires a selection before fetching a token', async () => {
-    await wrapper.get('#pairing-input').setValue('')
+    await wrapper.setData({ selectedPairingId: '' })
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.select_pairing_required')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.select_pairing_required')
     expect(fetch).toHaveBeenCalledOnce()
   })
 
@@ -236,7 +250,7 @@ describe('PIN pairing', () => {
       .mockResolvedValueOnce(Response.json({ status: 'true' }))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_failure')
     expect(wrapper.get('#pin-input').element.value).toBe('0123')
   })
 
@@ -245,7 +259,7 @@ describe('PIN pairing', () => {
       .mockResolvedValueOnce(Response.json({ status: false }))
     await wrapper.get('button[type="button"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_failure')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.cancel_failure')
   })
 
   it('keeps the pairing failure message for a negative handshake result', async () => {
@@ -253,6 +267,27 @@ describe('PIN pairing', () => {
       .mockResolvedValueOnce(Response.json({ status: false }))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('pin.pair_failure')
+    expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.pair_failure')
+  })
+
+  it('shows the selected request identity and clears credentials when the selection changes', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ pairings: [{ ...pairing, address: '192.0.2.4' }, { id: tablet.id }] }))
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(wrapper.get('.request-identity h2').text()).toBe('Phone')
+    expect(wrapper.get('.request-identity small').text()).toBe('192.0.2.4')
+    await wrapper.get('#pin-input').setValue('1234')
+    await wrapper.get(`input[value="${tablet.id}"]`).setValue()
+    expect(wrapper.get('.request-identity h2').text()).toBe('pin.unknown_device')
+    expect(wrapper.get('.request-identity small').text()).toBe('pin.unknown_address')
+    expect(wrapper.get('#pin-input').element.value).toBe('')
+  })
+
+  it('invites the operator to start pairing when no request is waiting', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ pairings: [] }))
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(wrapper.get('.queue-instruction').text()).toBe('pin.start_request')
+    expect(wrapper.find('.request-identity').exists()).toBe(false)
   })
 })

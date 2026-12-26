@@ -22,18 +22,23 @@ paths and service names, so existing Moonlight clients, configuration files and 
 
 ## Screenshots
 
-The images below are the real web UI built from this repository's source. A throwaway local server supplied
-made-up data (host name, apps, log lines); no real host, address or device name appears.
+The images below are the real web UI built from this repository's source, shown in English. A throwaway local
+server supplied made-up data (host name, applications, log lines, two pairing requests on documentation-range
+addresses); no real host, address or device name appears. Korean captures are in
+[README.ko.md](README.ko.md).
 
-| Home | Applications |
+| Home | PIN pairing |
 |---|---|
-| ![Home page](docs/images/helios-home.png) | ![Applications page](docs/images/helios-apps.png) |
-| **Configuration** | **Troubleshooting** |
-| ![Configuration page](docs/images/helios-config.png) | ![Troubleshooting page](docs/images/helios-troubleshooting.png) |
+| ![Home page](docs/images/web-ui-en-home.png) | ![PIN pairing page with two pending requests](docs/images/web-ui-en-pin.png) |
+| **Applications** | **Troubleshooting** |
+| ![Applications page](docs/images/web-ui-en-apps.png) | ![Troubleshooting page](docs/images/web-ui-en-troubleshooting.png) |
+| **Configuration** | **Configuration search** |
+| ![Configuration page with the sign-in screen setting](docs/images/web-ui-en-config.png) | ![Configuration search listing matching settings](docs/images/web-ui-en-config-search.png) |
 
-Some labels in the Configuration and Home pages are in Korean because the added settings and the closed-network
-profile were written with Korean text. The Helios name is applied to the English and Korean translations; other
-languages still say Sunshine in places.
+The pages use the connection workbench layout: a side navigation, a host status summary on Home, and on the PIN pairing
+page a list of pending requests next to the selected device's name and address, where the operator enters the PIN and can
+cancel only that request. Configuration search lists the matching settings and opens the chosen one. The sign-in screen
+setting on the Configuration page is written in Korean in every language. Other languages still say Sunshine in places.
 
 ## Highlights
 
@@ -96,6 +101,14 @@ Other Sunshine guides still apply: [Getting started](docs/getting_started.md), [
 [`host-rust/`](host-rust) is a separate, experimental program that re-implements part of the GameStream host in
 Rust. It is not wired into the CMake build or CI, it does not replace the C++ host, and its own notes
 ([REPORT.ko.md](host-rust/REPORT.ko.md)) list unfinished and unverified parts. Use the C++ host for real use.
+
+Its management console, rendered from the `host-rust` source in a throwaway profile with made-up data (loopback
+addresses only), looks like this. It still shows the Sunshine name, and part of the Korean view is untranslated.
+
+| Home | PIN pairing |
+|---|---|
+| ![Rust console home](docs/images/rust-console-en-home.png) | ![Rust console PIN pairing](docs/images/rust-console-en-pin.png) |
+
 
 ## License, source and notices
 
