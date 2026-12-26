@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 # Build the desktop operator with the Windows .NET Framework WPF runtime.
 set -eu
 out=${1:?supply the output directory}

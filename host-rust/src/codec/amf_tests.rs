@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Real AMD comparison with identical generated YUV frames and the host encoder configuration.
 use super::*;
 use std::fs;

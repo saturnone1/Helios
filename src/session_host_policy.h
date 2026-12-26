@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 /**
  * @file src/session_host_policy.h
  * @brief Shared, portable session hosting preferences read by native service adapters.

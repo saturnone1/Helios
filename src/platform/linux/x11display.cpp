@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 /**
  * @file src/platform/linux/x11display.cpp
  * @brief Resize the configured XRandR output and preserve the other monitors.

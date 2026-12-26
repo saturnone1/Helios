@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Video settings for explicit NVENC and Intel Quick Sync encoder selection.
 use crate::codec::Codec;
 use serde::{Deserialize, Serialize};

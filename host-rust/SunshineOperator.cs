@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Windows WPF management of a single local Sunshine host child.
 using System;
 using System.Collections.Generic;

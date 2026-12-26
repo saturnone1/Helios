@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Verify authenticated app listing against the pinned, closed-network Qt client.
 const assert = require("node:assert/strict");
 const { spawn, execFileSync } = require("node:child_process");

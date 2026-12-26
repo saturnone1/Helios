@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Read active DXGI output names and color spaces for an application-owned window.
 use std::io;
 use windows::{Win32::Graphics::Dxgi::*, core::Interface};

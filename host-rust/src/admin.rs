@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Browser management for a single loopback host generation.
 use super::{Decision, Pairing, State, profile};
 use openssl::{hash::MessageDigest, memcmp, pkcs5, rand};

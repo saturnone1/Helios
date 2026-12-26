@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Measure the encoder's own settings in paired H.264 output from a disposable host.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");

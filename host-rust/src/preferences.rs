@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Versioned stream preferences shared by the browser and the media pipeline.
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};

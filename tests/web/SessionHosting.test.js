@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 import { mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { describe, expect, it } from 'vitest'

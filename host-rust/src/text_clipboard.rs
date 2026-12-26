@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Explicit one-shot text commands. Only plain text representations are eligible.
 #[cfg(windows)]
 pub fn command(cmd: &str, body: &[u8]) -> Result<Vec<u8>, &'static str> {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Render a short 440 Hz signal in this process for a process-loopback fixture.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

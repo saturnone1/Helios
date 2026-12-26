@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Copy protocol state lives in the authenticated launch and expires with its generation.
 use crate::granted::{Directory, Stage};
 use openssl::sha::Sha256;

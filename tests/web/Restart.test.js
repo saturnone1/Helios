@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({default: {template: '<div />'}}))
 

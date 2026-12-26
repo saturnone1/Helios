@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Own the configured application and restrict launcher handoff and shutdown to its process group.
 use crate::{catalog::App, target::Target};
 use std::{

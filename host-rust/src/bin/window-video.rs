@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Capture a locally selected HWND to Annex B H.264 on stdout using WGC and FFmpeg.
 use std::{
     env, io,

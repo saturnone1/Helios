@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! Reserve the complete discovery, TLS and RTSP listener group before switching generations.
 use super::Transport;
 use serde::{Deserialize, Serialize};

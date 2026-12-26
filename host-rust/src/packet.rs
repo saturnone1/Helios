@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 saturnone1 and contributors. Modifications to LizardByte/Sunshine (GPL-3.0).
 //! GameStream encrypted audio and H.264 datagrams for an authenticated launch.
 use openssl::symm::{Cipher, encrypt, encrypt_aead};
 use std::io;
