@@ -15,9 +15,8 @@ documentation-range addresses `192.0.2.x`); no real host, address or device name
 | **Configuration** | **Configuration search** |
 | ![Configuration page with the sign-in screen setting](images/web-ui-en-config.png) | ![Configuration search listing matching settings](images/web-ui-en-config-search.png) |
 
-Home, PIN pairing and Configuration use the connection workbench layout: a side navigation, a host status summary on
-Home, and on the PIN page a list of pending requests next to the selected device's name and address, where the
-operator enters the PIN and can cancel only that request. Applications and Troubleshooting still use the classic
-top-navigation layout; the workbench layout has not been applied to them in this repository. Configuration search
+All five pages share the connection workbench layout with a left sidebar on wide screens. Home summarizes host status.
+The PIN page lists pending requests beside the selected device's name and address. The operator can enter a PIN
+or cancel just that request. Configuration search
 lists the matching settings and opens the chosen one. The sign-in screen setting on the Configuration page is written
 in Korean in every language. Other languages still say Sunshine in places.

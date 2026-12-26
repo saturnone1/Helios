@@ -1,7 +1,7 @@
 <template>
   <Navbar></Navbar>
-  <div id="content" class="container">
-    <div class="my-4">
+  <div id="content" class="container workbench">
+    <div class="mb-4">
       <h1>{{ $t('apps.applications_title') }}<span v-if="apps.length"> ({{ appCountLabel }})</span></h1>
       <p>{{ $t('apps.applications_desc') }}</p>
     </div>
@@ -17,7 +17,7 @@
         </button>
       </div>
       <!-- Right side actions -->
-      <div class="d-flex align-items-center gap-2" v-if="apps && apps.length > 0">
+      <div class="d-flex flex-wrap align-items-center gap-2" v-if="apps && apps.length > 0">
         <!-- Sort by name toggle -->
         <button class="btn btn-outline-secondary text-nowrap" type="button" @click="toggleSort"
                 :class="{ active: sortMode !== 'default' }"

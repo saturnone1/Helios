@@ -219,8 +219,8 @@ flowchart LR
 ```
 
 The web UI uses the owner's "connection workbench" layout (see the screenshots); it is not replaced by upstream's UI
-when merging upstream. In the code the layout applies to the pages whose root has the `.workbench` class: Home, Pin and
-Config. Apps and Troubleshooting still use the classic top navigation.
+when merging upstream. Home, PIN, Applications, Configuration and Troubleshooting share the `.workbench` class
+and display the navigation on the left on wide screens.
 
 ## 5. What Helios adds or changes versus upstream
 
