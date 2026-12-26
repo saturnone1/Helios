@@ -1,25 +1,59 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- macOS app icon source. The Sunshine paths below come from ../../sunshine.svg. -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
-  <title>Sunshine macOS app icon</title>
-  <desc>Sunshine logo on a borderless charcoal tile.</desc>
-  <rect width="256" height="256" rx="52" fill="#1c1c1e"/>
-  <g transform="translate(7.68 7.68) scale(0.94)">
-    <path fill="#FDD107" d="M118.7688675,20.7120476c0,0-63.8333359,26-74.3333359,83.8333282s37.1666718,91.5,86.3333282,75.3333282
-      s70.3333435-51,81.8333435-86.9999924c0,0-9.3333435,100.4999924-96.1666718,115.4999924s-118.1666641-50-82.1666641-119.8333282
-      C44.2688675,67.0453796,80.5188675,29.6287155,118.7688675,20.7120476z"/>
-    <path fill="#F89A1C" d="M118.7688675,20.7120476c0,0-41.125,3.6666679-83.25,61.0416679s-28.125,139.125,34.25,149.375
-      s115.8749924-44.875,133.5-82.375s15.1666718-61.4583282,9.75-77.8749924c0,0,0.6666718,36.4166641-13.3333282,59.6666641
-      s-29.75,46.3333282-65.0833282,62.1666718s-74.1666718,13.75-95.4166718-19.25s-5.9166641-76.0833359-0.2916641-85.3333359
-      S72.3938675,33.7953796,118.7688675,20.7120476z"/>
-    <path fill="#EF3E23" d="M73.0188675,39.6287155c0,0,38.125-28.125,76.8749924-28.125s63,28.25,68.5,52.25s6,54.125-11.5,87.6249924
-      s-37.375,56-79.1249924,76.125s-84.625,2.75-84.625,2.75s25.9769745,25.8750153,71.0509872,16.5
-      c45.0740051-9.375,82.2406769-40.875,98.4073486-69.5s28.7916565-57.3749924,27.6666565-92.2499924s-23.75-54.5-31.25-60.25
-      s-23.1875-17.8125-58.1875-16.5625S86.4563675,29.8162155,73.0188675,39.6287155z"/>
-    <path fill="#F26222" d="M73.0188675,39.6287155c0,0,35-32.8125,82.4374924-32.8125s69.1875,24.8125,78.875,44.6875
-      s21.8125,70-12.1875,122.9999924s-74.625,67.375-93.625,71.625s-42.4311447,4.269165-59.1114044-1.2299957
-      c0,0,35.1947479,8.3966675,66.7780762-7.4366608s51.6666718-32.1666718,74.0833282-68.8333435
-      s25.9166718-72.7499924,22.1666718-93.9166565s-12.1666718-42.4166718-36.5-56.3333359s-56.7291718-10.531251-74.4791641-4.531251
-      S91.9876175,26.4099655,73.0188675,39.6287155z"/>
-  </g>
+  <title>Helios</title>
+  <defs>
+    <radialGradient id="sky" cx=".48" cy=".42" r=".73">
+      <stop offset="0" stop-color="#734522"/>
+      <stop offset="0.333" stop-color="#382d25"/>
+      <stop offset="0.667" stop-color="#212529"/>
+      <stop offset="1" stop-color="#131619"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3ae"/>
+      <stop offset="0.333" stop-color="#ffc400"/>
+      <stop offset="0.667" stop-color="#ff9d00"/>
+      <stop offset="1" stop-color="#df7320"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".45" cy=".32" r=".7">
+      <stop offset="0" stop-color="#fffde0"/>
+      <stop offset="0.333" stop-color="#ffe87d"/>
+      <stop offset="0.667" stop-color="#ffc400"/>
+      <stop offset="1" stop-color="#fd7e14"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="59" fill="url(#sky)" stroke="#ffc400" stroke-opacity=".27" stroke-width="2"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(-90.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(-90.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(-67.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(-67.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(-45.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(-45.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(-22.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(-22.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(0.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(0.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(22.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(22.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(45.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(45.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 38L139 76H117Z" transform="rotate(67.5 128 127)"/>
+  <path fill="#cf681a" d="M128 38L139 76H128Z" transform="rotate(67.5 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M128 22L139 76H117Z" transform="rotate(90.0 128 127)"/>
+  <path fill="#cf681a" d="M128 22L139 76H128Z" transform="rotate(90.0 128 127)" opacity=".53"/>
+  <path fill="url(#gold)" d="M77 151A57 57 0 1 1 179 151L168 154A48 48 0 1 0 88 154Z"/>
+  <circle cx="128" cy="125" r="39" fill="url(#sun)" stroke="#ffe380" stroke-width="2"/>
+  <path fill="#fffbe4" d="M93 122A35 35 0 0 1 163 122Q156 97 128 97Q100 97 93 122" opacity=".45"/>
+  <path fill="url(#gold)" d="M27 141L80 157Q88 159 95 173L91 183L83 170Q79 166 47 162Q32 159 27 141Z M37 168L80 173L86 183L56 183Q44 183 37 168Z M54 190L87 187L89 195Q69 206 54 190Z M74 205L90 199L93 209Q82 211 74 205Z"/>
+  <path fill="#fff0a1" d="M27 141L80 157Q88 159 95 173Q87 163 78 162Z M37 168L80 173L82 176Z"/>
+  <path fill="url(#gold)" d="M27 141L80 157Q88 159 95 173L91 183L83 170Q79 166 47 162Q32 159 27 141Z M37 168L80 173L86 183L56 183Q44 183 37 168Z M54 190L87 187L89 195Q69 206 54 190Z M74 205L90 199L93 209Q82 211 74 205Z" transform="translate(256 0) scale(-1 1)"/>
+  <path fill="#fff0a1" d="M27 141L80 157Q88 159 95 173Q87 163 78 162Z M37 168L80 173L82 176Z" transform="translate(256 0) scale(-1 1)"/>
+  <circle cx="128" cy="192" r="38" fill="#32241b"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(0 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(45 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(90 128 192)"/>
+  <path fill="url(#gold)" d="M125 163H131V221H125Z" transform="rotate(135 128 192)"/>
+  <circle cx="128" cy="192" r="29" fill="none" stroke="url(#gold)" stroke-width="8"/>
+  <circle cx="128" cy="192" r="11" fill="url(#gold)"/>
+  <circle cx="128" cy="192" r="5" fill="#452913"/>
 </svg>
