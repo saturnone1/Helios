@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
@@ -121,6 +122,20 @@ describe('fileBrowserConfirm – extension validation', () => {
   })
 })
 
+describe('performCoverSearch', () => {
+  it('does not query an external cover database in the closed network', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    const ctx = { coverSearchQuery: 'Portal 2' }
+
+    Apps.methods.performCoverSearch.call(ctx)
+    await flushPromises()
+
+    expect(request).not.toHaveBeenCalled()
+    expect(ctx.coverCandidates).toEqual([])
+  })
+})
+
 describe('save – cover image validation', () => {
   it('blocks a manually typed non-PNG image path', () => {
     const ctx = saveContext('/covers/cover.jpg')
@@ -154,12 +169,23 @@ describe('save – cover image validation', () => {
     )
   })
 
-  it('submits when the image path is empty', () => {
+  it('submits when the image path is empty and leaves the letter cover as the default', () => {
     const ctx = saveContext('')
 
     Apps.methods.save.call(ctx)
 
     expect(ctx.editFormError).toBe('')
+    expect(ctx.editForm['image-path']).toBeUndefined()
+    expect(apiFetch).toHaveBeenCalledOnce()
+  })
+
+  it('submits when the image path is missing', () => {
+    const ctx = saveContext(null)
+
+    expect(() => Apps.methods.save.call(ctx)).not.toThrow()
+
+    expect(ctx.editFormError).toBe('')
+    expect(ctx.editForm['image-path']).toBeUndefined()
     expect(apiFetch).toHaveBeenCalledOnce()
   })
 
