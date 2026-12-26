@@ -3036,7 +3036,7 @@ body:has(.workbench) .navbar-brand img { height: 29px; }
 .request-row small { display: block; }
 .request-row input { accent-color: var(--color-primary); }
 .request-row:has(:checked) { background: var(--color-primary-light); }
-.pairing-detail, .host-summary { min-width: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: clamp(1rem, 2.4vw, 2rem); }
+.pairing-detail, .host-summary, .account-panel, .workbench .config-page { min-width: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: clamp(1rem, 2.4vw, 2rem); }
 .request-identity { display: flex; align-items: center; gap: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
 .request-identity h2 { margin: .15rem 0; font-size: clamp(1.25rem, 2.2vw, 1.7rem); }
 .device-icon { display: grid; place-items: center; flex: 0 0 3rem; height: 3rem; border-radius: var(--radius-md); color: var(--color-primary); background: var(--color-primary-light); }
@@ -3093,3 +3093,28 @@ body:has(.workbench) .navbar-toggler-icon {
     .pairing-detail.queue-idle { padding-top: 0; }
     .request-list > p { margin: 0; }
 }
+
+/** @brief Keep credential forms readable alongside the workbench navigation. */
+.account-page > * { max-width: 36rem; }
+.account-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 1rem; }
+.account-panel > h2, .config-tab-title {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    margin-bottom: 1.1rem;
+    padding-bottom: .85rem;
+    border-bottom: 1px solid var(--color-border);
+}
+.account-panel .alert-warning { color: var(--color-text-base); }
+.account-panel > :last-child { margin-bottom: 0 !important; }
+
+/** @brief Share the workbench hierarchy across settings and platform-specific encoder tabs. */
+.config-tab-title svg { color: var(--color-primary); flex: none; }
+.workbench .config-page { overflow-wrap: anywhere; }
+.workbench .config-page > .mb-3 + .mb-3 {
+    border-top: 1px solid var(--color-border);
+    padding-top: 1rem;
+}
+.workbench .config-page .form-text { color: var(--color-text-muted); max-width: 78ch; }
+.workbench .config-page summary { color: var(--color-primary); font-weight: 600; }
+.workbench .config-page #session-host-title { font-size: 1.05rem; font-weight: 650; }

@@ -62,6 +62,7 @@ describe('package update defaults', () => {
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()
+    expect(wrapper.get('.config-tab-title').text()).toBe('config.category_general')
     const enabled = wrapper.get('#update_command_enabled')
     expect(wrapper.get('#update_source').element.value).toBe('custom')
     expect(wrapper.get('#update_check_command').element.value).toBe('probe --latest')
