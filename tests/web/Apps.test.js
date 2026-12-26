@@ -538,3 +538,22 @@ describe('fileBrowserNavigate', () => {
     expect(ctx.fileBrowserCurrentPath).toBe('/old')
   })
 })
+
+describe.each([
+  ['save', 'editFormError'],
+  ['confirmDelete', 'deleteError'],
+])('%s failures', (method, field) => {
+  it.each([
+    ['HTTP error', () => Response.json({ error: 'Disk full' }, { status: 400 }), 'Disk full'],
+    ['empty error', () => Response.json({ error: ' ' }, { status: 400 }), '_common.error'],
+    ['invalid response', () => new Response('offline', { status: 503 }), '_common.error'],
+    ['network error', () => Promise.reject(new Error('offline')), '_common.error'],
+  ])('preserves form data and reports a %s', async (_, respond, expected) => {
+    const ctx = { ...saveContext('cover.png'), deleteTarget: { index: 1 } }
+    apiFetch.mockImplementationOnce(async () => respond())
+    await Apps.methods[method].call(ctx)
+    expect(ctx[field]).toBe(expected)
+    expect(ctx.editForm['image-path']).toBe('cover.png')
+    if (method === 'save') expect(ctx._modalBody.scrollTop).toBe(0)
+  })
+})

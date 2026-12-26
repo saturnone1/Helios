@@ -119,7 +119,7 @@
           </div>
           <div class="modal-body">
             <!-- Error -->
-            <div v-if="editFormError" class="alert alert-danger py-2 small">{{ editFormError }}</div>
+            <div v-if="editFormError" role="alert" class="alert alert-danger py-2 small">{{ editFormError }}</div>
             <!-- Application Name -->
             <div class="mb-3">
               <label for="appName" class="form-label">{{ $t('apps.app_name') }}</label>
@@ -484,6 +484,7 @@
               :aria-label="$t('_common.close')"></button>
           </div>
           <div class="modal-body">
+            <div v-if="deleteError" role="alert" class="alert alert-danger">{{ deleteError }}</div>
             <i18n-t keypath="apps.delete_confirm" tag="span">
               <template #name><strong>{{ deleteTarget.name }}</strong></template>
             </i18n-t>
@@ -669,6 +670,28 @@
     }
   }
 
+  /**
+   * @brief Reload the application list on success and return a message for failed writes.
+   *
+   * @param {string} url Application endpoint.
+   * @param {RequestInit} options Save or delete request.
+   * @param {string} fallback Localized message for network errors or unreadable responses.
+   * @return {Promise<string>} Error text for the active dialog, or an empty string on success.
+   */
+  async function writeApps(url, options, fallback) {
+    try {
+      const response = await apiFetch(url, options);
+      if (response.status !== 200) {
+        const body = await response.json();
+        return typeof body?.error === "string" && body.error.trim() ? body.error : fallback;
+      }
+    } catch {
+      return fallback;
+    }
+    document.location.reload();
+    return "";
+  }
+
   export default {
     components: {
       Navbar,
@@ -700,6 +723,7 @@
         apps: [],
         editForm: null,
         editFormError: "",
+        deleteError: "",
         detachedCmd: "",
         activeCoverSearch: null,
         coverFinderBusy: false,
@@ -857,6 +881,7 @@
         this.openEditModal();
       },
       showDeleteModal(id) {
+        this.deleteError = "";
         this.deleteTarget = { index: id, name: this.apps[id].name };
         this.$nextTick(() => {
           Modal.getOrCreateInstance(this.$refs.deleteModal).show();
@@ -873,15 +898,17 @@
             this.apps = r.apps;
           });
       },
-      confirmDelete() {
-        apiFetch("./api/apps/" + this.deleteTarget.index, {
+      /** @brief Report a failed deletion in the dialog for the selected application. */
+      async confirmDelete() {
+        const target = this.deleteTarget;
+        this.deleteError = "";
+        const error = await writeApps("./api/apps/" + target.index, {
           method: "DELETE",
           headers: {
             "Content-Type": "application/json"
           },
-        }).then((r) => {
-          if (r.status === 200) document.location.reload();
-        });
+        }, this.$t('_common.error'));
+        if (target === this.deleteTarget) this.deleteError = error;
       },
       addPrepCmd() {
         let template = {
@@ -1089,7 +1116,8 @@
           this.editForm.detached[index] = path;
         });
       },
-      save() {
+      /** @brief Keep edits available for retry when the application list cannot be saved. */
+      async save() {
         this.editFormError = "";
         const currentImagePath = this.editForm["image-path"] == null ? "" : String(this.editForm["image-path"]).trim();
         this.editForm["image-path"] = currentImagePath.replaceAll('"', '');
@@ -1099,20 +1127,24 @@
           delete this.editForm["image-path"];
         } else if (!imagePath.toLowerCase().endsWith('.png')) {
           this.editFormError = this.$t('file_browser.error_invalid_extension', { extensions: '.png' });
-          const modalBody = this.$refs.editModal.querySelector('.modal-body');
+          const modalBody = this.$refs.editModal?.querySelector('.modal-body');
           if (modalBody) modalBody.scrollTop = 0;
           return;
         }
 
-        apiFetch("./api/apps", {
+        const form = this.editForm;
+        const error = await writeApps("./api/apps", {
           method: "POST",
           headers: {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(this.editForm),
-        }).then((r) => {
-          if (r.status === 200) document.location.reload();
-        });
+        }, this.$t('_common.error'));
+        if (error && form === this.editForm) {
+          this.editFormError = error;
+          const modalBody = this.$refs.editModal?.querySelector('.modal-body');
+          if (modalBody) modalBody.scrollTop = 0;
+        }
       },
       handleImageError(event) {
         // Hide the broken image and show placeholder instead
