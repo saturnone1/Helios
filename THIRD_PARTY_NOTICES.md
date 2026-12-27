@@ -76,9 +76,6 @@ texts with a binary. Moonlight clients, including Moonlight Qt, are separate pro
 | vue-i18n, @intlify/message-compiler | 11.6.0 | MIT |
 | bootstrap | 5.3.9 | MIT |
 | @lucide/vue | 1.96.0 | ISC |
-| vue3-simple-icons | 16.10.0 | MIT |
-| date-fns | 4.4.0 | MIT |
-| marked | 18.0.12 | MIT |
 
 Transitive npm dependencies are listed in `package-lock.json`. Their licenses are recorded in each package.
 

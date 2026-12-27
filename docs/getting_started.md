@@ -751,10 +751,8 @@ by default. You may replace *localhost* with your internal ip address.
    ![Applications](images/applications.png)
 3. Adjust any configuration settings as needed. You can search for options in the search bar.
    ![Configuration](images/configuration-search.png)
-4. Find Moonlight clients and other tools for Sunshine in the `Featured Apps` tab.
-   ![Featured Apps](images/featured-apps.png)
-5. In Moonlight, you may need to add the PC manually.
-6. When Moonlight displays a PIN, sign in to the web UI and open **PIN**.
+4. In Moonlight, you may need to add the PC manually.
+5. When Moonlight displays a PIN, sign in to the web UI and open **PIN**.
    - Select the pending request that matches your device and its address.
    - Enter the four-digit PIN and a name for the device, then select **Send**.
    - Wait for Moonlight to confirm pairing, then select an application.
@@ -764,7 +762,7 @@ by default. You may replace *localhost* with your internal ip address.
    If you use a reverse proxy, make sure it forwards both `GET /api/csrf-token` and
    the `X-CSRF-Token` header under the configured web UI base path.
 
-7. If you run into issues, logs are available in the `Troubleshooting` tab.
+6. If you run into issues, logs are available in the `Troubleshooting` tab.
    You can navigate through each warning/error message for clues to the issue.
 
    ![Logs](images/troubleshooting-logs.png)

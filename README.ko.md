@@ -33,7 +33,8 @@ Helios는 PC의 데스크톱과 게임을 [Moonlight](https://moonlight-stream.o
   설치를 끕니다. 웹 UI는 인터넷 없이 라이선스·고지를 보여 줍니다.
 - **더 엄격한 페어링 클라이언트 처리**: `src/nvhttp.cpp`, `src/rtsp.cpp`, 단위 테스트 포함.
 - **Linux X11 출력 크기 조정**, **Windows 로그인 화면 디스플레이 접근**, **더 안전한 파일 쓰기**.
-- **Sunshine의 나머지 기능 유지**: 삭제된 원본 파일이 없습니다.
+- **Sunshine의 나머지 기능 유지**: 접근 경로가 없던 Featured Apps 화면만 제거했으며, 이전 웹 UI 소스는
+  [`archive/old-ui`](https://github.com/saturnone1/Helios/tree/archive/old-ui) 브랜치에 보관합니다.
 
 Sunshine과 항목별 비교: [docs/helios-vs-sunshine.ko.md](docs/helios-vs-sunshine.ko.md). 스트리밍 속도·화질·지연이
 Sunshine보다 낫다고 주장하지 않습니다. 측정하지 않았습니다.

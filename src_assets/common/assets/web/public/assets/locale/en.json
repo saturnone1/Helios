@@ -575,7 +575,6 @@
   "navbar": {
     "applications": "Applications",
     "configuration": "Configuration",
-    "featured": "Featured Apps",
     "home": "Home",
     "logout": "Log Out",
     "password": "Change Password",
@@ -795,26 +794,6 @@
     "virtualhid_license_state_unavailable": "Unavailable",
     "virtualhid_license_state_unlicensed": "Unlicensed",
     "virtualhid_macos_license_desc": "An active machine license is required for virtual gamepads on macOS. The broker must be installed, running, and allowed under System Settings > Privacy & Security > Device Control and Data Access. Helios sends license actions to the local broker and does not save your key."
-  },
-  "featured": {
-    "category_filter": "Category filter",
-    "categories": {
-      "client": "Clients",
-      "tool": "Tools"
-    },
-    "description": "Discover clients, tools, and integrations that enhance your Helios streaming experience.",
-    "docs": "Docs",
-    "documentation": "Documentation",
-    "get": "Get",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Open Issues",
-    "github_stars": "Stars",
-    "last_updated": "Last Updated",
-    "no_apps": "No apps found in this category.",
-    "official": "Official",
-    "title": "Featured Apps",
-    "website": "Website"
   },
   "file_browser": {
     "empty": "No items to display",
