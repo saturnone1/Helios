@@ -74,6 +74,7 @@ impl std::fmt::Display for PeerDetails {
 #[derive(Default)]
 struct State {
     next: u64,
+    last_seen: BTreeMap<String, Instant>,
     pending: BTreeMap<u64, (Instant, mpsc::Sender<Decision>, PeerDetails)>,
     stopping: bool,
     restart: bool,
@@ -801,10 +802,15 @@ fn run(
                                 if !pairing.lock().unwrap().trusted(&cert) {
                                     return Ok(());
                                 }
+                                let owner = openssl::sha::sha256(&cert.to_der()?);
+                                st.lock()
+                                    .unwrap()
+                                    .last_seen
+                                    .insert(hex::encode(owner), Instant::now());
                                 serve(
                                     stream,
                                     &raw,
-                                    Transport::Authenticated(openssl::sha::sha256(&cert.to_der()?)),
+                                    Transport::Authenticated(owner),
                                     port,
                                     (&id, &hostname),
                                     &st,

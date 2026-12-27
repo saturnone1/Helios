@@ -149,6 +149,24 @@ describe('PIN pairing', () => {
     }
   })
 
+  it.each([true, false])('requires reselection after replacement (empty poll first: %s)', async empty => {
+    if (empty) {
+      fetch.mockResolvedValueOnce(Response.json({ pairings: [] }))
+      await wrapper.vm.loadPendingPairings()
+    }
+    for (let i = 0; i < 2; i++) {
+      fetch.mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
+      await wrapper.vm.loadPendingPairings()
+      expect(wrapper.vm.selectedPairingId).toBe('')
+      expect(wrapper.find('#pin-input').exists()).toBe(false)
+      expect(wrapper.get('.pairing-detail .alert').text()).toBe('pin.request_ended')
+    }
+    await wrapper.get('input[type="radio"]').setValue()
+    expect(wrapper.get('#pin-input').element.value).toBe('')
+    expect(wrapper.get('#name-input').element.value).toBe('')
+    expect(wrapper.find('.pairing-detail .alert').exists()).toBe(false)
+  })
+
   it('clears the selection and its entries when the selected request ends', async () => {
     fetch.mockResolvedValueOnce(Response.json({ pairings: [] }))
     vi.advanceTimersByTime(2000)

@@ -1465,7 +1465,14 @@ p {
 }
 
 .apps-toolbar .input-group {
-    width: 14rem;
+    width: min(14rem, 100%);
+}
+
+@media (max-width: 575.98px) {
+    .apps-toolbar > .flex-wrap,
+    .apps-toolbar .input-group {
+        width: 100%;
+    }
 }
 
 .config-search {

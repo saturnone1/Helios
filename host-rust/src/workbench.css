@@ -11,9 +11,15 @@
 .listener { display:flex; align-items:center; gap:.5rem; }
 .listener::before { content:""; width:.6rem; height:.6rem; border-radius:50%; background:#bb771f; }
 .listener.ready::before { background:#3b936f; }
-.device-record code { display:block; overflow-wrap:anywhere; }
+.device-record h2, .device-record code { display:block; overflow-wrap:anywhere; }
 button.secondary { background:var(--surface,white);color:inherit;border-color:var(--line,#a7b1ae); }
 button.danger { background:#88362c; }
+button.danger:hover { background:#67271f; }
+button.secondary:hover, summary:hover { background:var(--highlight,#e4f0ea); }
+.request { cursor:pointer; }
+.request:is(:hover,:focus-within):not(:has(:checked)) { background:var(--highlight,#e4f0ea); border-color:currentColor; }
+.restart { margin-top:1.5rem; padding-top:1rem; border-top:1px solid var(--line,#a7b1ae); }
+:target { scroll-margin-top:6rem; }
 .account-screen { display:block; min-height:100vh; }
 .account-screen header { position:static; height:auto; border:0; background:transparent; }
 .account-screen header>div { max-width:32rem; margin:auto; padding:clamp(2rem,7vh,5rem) 1rem 0; }

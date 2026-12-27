@@ -191,15 +191,40 @@ pub fn approval(id: u64, label: &str, address: &str, decline: &str) -> String {
 }
 
 /// One certificate record with reversible disable and a separate permanent removal confirmation.
-pub fn device(fingerprint: &str, enabled: bool) -> String {
+pub fn device(
+    fingerprint: &str,
+    alias: &str,
+    enabled: bool,
+    count: usize,
+    playing: bool,
+    seen: Option<std::time::Duration>,
+) -> String {
     let (action, label, state) = if enabled {
         ("disable", "Disable device", "Enabled")
     } else {
         ("enable", "Enable device", "Disabled")
     };
-    view!{<section class="device-record"><h2>"Certificate fingerprint"</h2><code>{fingerprint.to_owned()}</code>
-        <p>{state}</p><form method="post"><input type="hidden" name="device" value=fingerprint.to_owned()/>
-        <button name="action" value=action>{label}</button></form><details><summary>"Unpair device"</summary>
+    let short = &fingerprint[fingerprint.len().saturating_sub(8)..];
+    let name = if alias.is_empty() { "Device" } else { alias };
+    let seen = seen.map_or_else(
+        || "No contact since host startup".to_owned(),
+        |age| format!("Last contact: {} min ago", age.as_secs() / 60),
+    );
+    let confirm = (enabled && count > 0).then(|| {
+        view! {
+            <label><input type="checkbox" required name="impact" value=count.to_string()/>
+                {format!("End {count} session(s) and disable {name} …{short}")}</label>
+        }
+    });
+    view!{<section class="device-record"><h2>{format!("{name} …{short}")}</h2>
+        <p>{if playing { "Playing" } else if count > 0 { "Reserved" } else { "Idle" }}</p><p>"Certificate fingerprint"</p><code>{fingerprint.to_owned()}</code>
+        <p>{state}" · "{seen}</p>
+        <details><summary>"Edit device name"</summary><form method="post">
+        <input type="hidden" name="device" value=fingerprint.to_owned()/>
+        <label>"Local device name"<input name="alias" maxlength="64" value=alias.to_owned()/></label>
+        <button class="secondary" name="action" value="rename">"Save name"</button></form></details>
+        <form method="post"><input type="hidden" name="device" value=fingerprint.to_owned()/>
+        {confirm}<button class:danger=enabled name="action" value=action>{label}</button></form><details><summary>"Unpair device"</summary>
         <form method="post" action="/clients"><input type="hidden" name="device" value=fingerprint.to_owned()/>
         <input type="hidden" name="action" value="forget"/><button class="danger">"Confirm unpair device"</button></form></details></section>}.to_html()
 }
@@ -242,6 +267,15 @@ pub fn grant(id: u64, device: &str, scope: &str) -> String {
 
 /// Edit a catalog entry or unsaved browse draft. Catalog revisions are checked on submit.
 pub fn app_editor(fields: &std::collections::BTreeMap<String, String>, locale: &Catalog) -> String {
+    command_editor(fields, locale, "")
+}
+
+/// Expose and focus the invalid command while preserving all draft fields.
+pub fn command_editor(
+    fields: &std::collections::BTreeMap<String, String>,
+    locale: &Catalog,
+    error: &str,
+) -> String {
     let value = |k: &str| fields.get(k).cloned().unwrap_or_default();
     let app = |key: &str, fallback: &str| locale.text("apps", key, fallback).to_owned();
     let identity = ["id", "revision"]
@@ -263,13 +297,13 @@ pub fn app_editor(fields: &std::collections::BTreeMap<String, String>, locale: &
         <label>"Graceful exit timeout (seconds)"<input type="number" name="exit_timeout" min="0" max="30" value=value("exit_timeout")/></label>
         <p>"Only windows in this application’s process group can be selected. Zero closes the group immediately."</p></details>});
     view!{<form method="post" action="/apps" class="app-editor">{identity}<label>{app("app_name","Name")}<input required maxlength="128" name="name" value=value("name")/></label>
-        {paths}{lifetime}<label>"Arguments (one per line)"<textarea name="args" rows="3">{value("args")}</textarea></label>
+        {paths}{lifetime}<label>"Arguments (one per line)"<textarea name="args" rows="3">{crate::admin::esc(&value("args"))}</textarea></label>
         <label>{app("output_name","Application output file")}<input name="output" value=value("output")/></label>
         <label><input type="checkbox" name="exclude_global" checked=fields.contains_key("exclude_global")/>" Exclude global preparation commands"</label>
-        <details><summary>{app("cmd_prep_name","Preparation commands")}</summary>
+        <details open=matches!(error, "prepare" | "undo")><summary>{app("cmd_prep_name","Preparation commands")}</summary>
         <p>"Enter one JSON argument array per line. Up to four steps share five seconds. Cleanup runs in reverse order."</p>
-        <label>"Before launch"<textarea name="prepare">{value("prepare")}</textarea></label><label>"Cleanup commands"<textarea name="undo">{value("undo")}</textarea></label></details>
-        <label>{app("detached_cmds","Companion commands")}<textarea name="detached">{value("detached")}</textarea></label>
+        <label>"Before launch"<textarea name="prepare" autofocus={error=="prepare"}>{crate::admin::esc(&value("prepare"))}</textarea></label><label>"Cleanup commands"<textarea name="undo" autofocus={error=="undo"}>{crate::admin::esc(&value("undo"))}</textarea></label></details>
+        <label>{app("detached_cmds","Companion commands")}<textarea name="detached" autofocus={error=="detached"}>{crate::admin::esc(&value("detached"))}</textarea></label>
         <p>"One JSON argument array per line. Companions stay open after playback and close when this host stops."</p>
         <button type="submit">{locale.text("_common","save","Save application").to_owned()}</button></form>}.to_html()
 }
@@ -295,6 +329,30 @@ fn inventory(pending: usize, paired: Option<usize>, apps: usize) -> impl IntoVie
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_device_requires_confirmation_and_draft_errors_keep_values() {
+        let html = device(
+            "0123456789abcdef",
+            "Office <PC>",
+            true,
+            1,
+            true,
+            Some(std::time::Duration::from_secs(125)),
+        );
+        assert!(html.contains("Office &lt;PC") && html.contains("2 min ago"));
+        assert!(
+            html.contains("Playing") && html.contains("…89abcdef") && html.contains("required")
+        );
+        assert!(!device("0123456789abcdef", "", true, 0, false, None).contains("required"));
+        let fields = [("args".into(), "<draft>".into())].into();
+        let html = command_editor(&fields, &Catalog::load("en"), "undo");
+        assert!(
+            html.contains("&lt;draft")
+                && html.contains("autofocus")
+                && html.contains("<details open")
+        );
+    }
+
     #[test]
     fn operator_text_and_attribute_values_are_escaped() {
         let query = search("Find", "Search", "A & B \"quoted\"");

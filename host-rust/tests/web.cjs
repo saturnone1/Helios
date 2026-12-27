@@ -1315,6 +1315,11 @@ async function verifyCadence(exe) {
       await login();
       assert.equal(await canList(), true);
       await page.goto(address + "/clients");
+      await page.getByText("Edit device name", { exact: true }).click();
+      await page.getByLabel("Local device name").fill("Office tablet");
+      await page.getByRole("button", { name: "Save name" }).click();
+      await page.goto(address + "/clients");
+      assert.match(await page.locator(".device-record h2").innerText(), /Office tablet/);
       await page.getByRole("button", { name: "Disable device" }).click();
       assert.equal(await canList(), false);
       await page.getByRole("button", { name: "Enable device" }).click();

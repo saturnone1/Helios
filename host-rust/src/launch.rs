@@ -61,6 +61,7 @@ pub fn client_environment(args: &std::collections::BTreeMap<&str, &str>) -> Laun
 }
 /// An uncompleted setup owns its process for a bounded interval.
 struct Session {
+    app_name: String,
     app: Option<(crate::managed_app::Managed, crate::preparation::Prepared)>,
     retired: Retired,
     alias: u64,
@@ -259,6 +260,20 @@ impl Launches {
         self.reap();
         self.sessions.len()
     }
+    /// Snapshot the owner, launch-time title and playback state of each live session.
+    pub fn activity(&mut self) -> Vec<(String, String, bool)> {
+        self.reap();
+        self.sessions
+            .iter()
+            .map(|s| {
+                (
+                    hex::encode(s.owner),
+                    s.app_name.clone(),
+                    s.streams.playing(),
+                )
+            })
+            .collect()
+    }
     /// End only sessions owned by this mutually authenticated client.
     pub fn cancel(&mut self, owner: [u8; 32]) {
         self.sessions.retain(|s| s.owner != owner);
@@ -347,6 +362,7 @@ impl Launches {
         }
         static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.sessions.push(Session {
+            app_name: app.name.clone(),
             app: Some((child, prepared)),
             retired: self.retired.clone(),
             alias: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -653,6 +669,7 @@ mod tests {
         .unwrap();
         assert!(plain.starts_with(b"RTSP/1.0 200 OK\r\nCSeq: 9"));
         assert!(launches.reply(&request).is_none());
+        assert_eq!(launches.activity()[0].0, hex::encode([1; 32]));
         launches.cancel([2; 32]);
         assert_eq!(launches.sessions.len(), 1);
         launches.cancel([1; 32]);

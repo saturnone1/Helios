@@ -106,13 +106,18 @@
         refreshId: 0,
         appliedRefreshId: 0,
         refreshTimer: null,
+        requireSelection: false,
         selectedPairingId: '',
         status: null,
         submitting: false,
       };
     },
     watch: {
-      selectedPairingId() {
+      selectedPairingId(id) {
+        if (id && this.requireSelection) {
+          this.requireSelection = false;
+          this.status = null;
+        }
         this.pin = '';
         this.name = '';
       }
@@ -150,8 +155,11 @@
           this.loadFailed = false;
           this.pendingPairings = body.pairings || [];
           if (!this.pendingPairings.some((pairing) => pairing.id === this.selectedPairingId)) {
-            if (this.selectedPairingId) this.status = {type: 'warning', message: this.i18n.t('pin.request_ended')};
-            this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
+            if (this.selectedPairingId) {
+              this.requireSelection = true;
+              this.status = {type: 'warning', message: this.i18n.t('pin.request_ended')};
+            }
+            this.selectedPairingId = !this.requireSelection && this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
           }
           this.appliedRefreshId = refreshId;
         } catch (error) {
@@ -190,7 +198,11 @@
           this.appliedRefreshId = this.refreshId;
           if (success) {
             this.pendingPairings = this.pendingPairings.filter((pairing) => pairing.id !== pairingId);
-            if (this.selectedPairingId === pairingId) {
+            if (this.requireSelection) {
+              // The submitted request completed while a poll was replacing it.
+              this.requireSelection = false;
+              this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
+            } else if (this.selectedPairingId === pairingId) {
               this.selectedPairingId = '';
             }
             this.status = {type: 'success', message: this.i18n.t(approve ? 'pin.pair_success' : 'pin.cancel_success')};

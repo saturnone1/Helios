@@ -23,7 +23,7 @@ pub(crate) const NAV: &[(&str, &str)] = &[
     ("/config", "Settings"),
     ("/troubleshooting", "Diagnostics"),
 ];
-const NEW: &str = "<label>Username<input name=user required autocomplete=username maxlength=64></label><label>New password<input name=password required type=password autocomplete=new-password minlength=12 maxlength=256></label><label>Confirm password<input name=confirm required type=password autocomplete=new-password></label>";
+const NEW: &str = "<label>Username<input name=user required autocomplete=username maxlength=64></label><p>Use at least 12 characters and enter the same password twice.</p><label>New password<input name=password required type=password autocomplete=new-password minlength=12 maxlength=256></label><label>Confirm password<input name=confirm required type=password autocomplete=new-password></label>";
 type Fields = BTreeMap<String, String>;
 
 /// Generate an unpredictable single-generation browser capability.
@@ -113,6 +113,47 @@ fn theme(value: &str) -> Option<&'static str> {
     THEMES.iter().copied().find(|&id| id == value)
 }
 use crate::workbench::page;
+/// Keep local display names separate from the certificate trust store.
+/// Callers pass only fingerprints returned by the pairing inventory.
+fn alias_path(dir: &Path, fingerprint: &str) -> PathBuf {
+    dir.join(format!("device-{fingerprint}.alias"))
+}
+
+/// A missing or unreadable nickname must never hide the certificate identity.
+fn device_alias(dir: &Path, fingerprint: &str) -> String {
+    profile::read_private_file(&alias_path(dir, fingerprint), 256)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Count reservations, playback and unexpired requests immediately before restart.
+fn restart_impact(state: &mut State) -> (usize, usize) {
+    let now = Instant::now();
+    let sessions = state.launches.active_count();
+    let requests = state
+        .pending
+        .values()
+        .filter(|(end, _, _)| *end > now)
+        .count();
+    (sessions, requests)
+}
+
+/// Require explicit confirmation when the host has outstanding work.
+fn restart_form(name: &str, sessions: usize, requests: usize) -> String {
+    let confirm = if sessions + requests > 0 {
+        format!(
+            "<label><input required type=checkbox name=impact value='{sessions}/{requests}'> End these connections and restart {}</label>",
+            esc(name)
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<form class=restart method=post action=/config><h2>Apply saved settings</h2><p>Restarting ends all sessions (including reservations): {sessions}. Pending pairing requests cancelled: {requests}. Sign in again after restart.</p>{confirm}<button class=danger name=action value=restart>Restart host</button></form>"
+    )
+}
+
 /// Generate a same-origin form.
 fn form(path: &str, fields: &str, label: &str) -> String {
     format!("<form method=post action='{path}'>{fields}<button>{label}</button></form>")
@@ -634,8 +675,25 @@ impl Admin {
                     } else {
                         None
                     };
-                    let steps=match crate::preparation::parse(val("prepare"),val("undo")){Ok(steps)=>steps,Err(_)=>{*status=400;return Ok(self.page("Applications",path,"<p>Invalid preparation or cleanup command. Use one JSON argument array per line, starting with an absolute executable.</p><a href=/apps>Return to applications</a>",true));}};
-                    let detached=match crate::preparation::parse(val("detached"),""){Ok(rows)=>rows.into_iter().map(|s|s.prepare).collect(),Err(_)=>{*status=400;return Ok(self.page("Applications",path,&format!("<p>Check companion command paths and argument arrays.</p>{}",crate::app_editor::editor(f,&self.locale)),true));}};
+                    let invalid = |field: &str, row: usize| {
+                        let example = if cfg!(windows) { r#"["C:\\Tools\\app.exe", "--start"]"# } else { r#"["/usr/bin/app", "--start"]"# };
+                        let editor = crate::workbench::command_editor(f, &self.locale, field);
+                        self.page("Applications", path, &format!("<p role=alert>Invalid {field} command on row {row}. Use up to four paired rows, each with an existing absolute executable. Example: <code>{example}</code></p>{editor}"), true)
+                    };
+                    let steps = match crate::preparation::parse_rows(val("prepare"), val("undo")) {
+                        Ok(steps) => steps,
+                        Err((field, row)) => {
+                            *status = 400;
+                            return Ok(invalid(field, row));
+                        }
+                    };
+                    let detached = match crate::preparation::parse_rows(val("detached"), "") {
+                        Ok(rows) => rows.into_iter().map(|s| s.prepare).collect(),
+                        Err((_, row)) => {
+                            *status = 400;
+                            return Ok(invalid("detached", row));
+                        }
+                    };
                     let app = (val("action") != "delete").then(|| crate::catalog::App {
                         wait_all:f.contains_key("wait_all"),auto_detach:f.contains_key("auto_detach"),exit_timeout:if val("exit_timeout").is_empty(){0}else{val("exit_timeout").parse().unwrap_or(255)},detached,name: val("name").into(),
                         directory: val("directory").into(),
@@ -657,8 +715,9 @@ impl Admin {
                                 "Applications",
                                 path,
                                 &format!(
-                                    "<p role=status>{}</p><a href=/apps>Reload applications</a>",
-                                    esc(&e.to_string())
+                                    "<p role=status>{}</p><a href=/apps target=_blank rel=noopener>Compare latest applications in a new tab</a>{}",
+                                    esc(&e.to_string()),
+                                    if val("action") == "delete" { String::new() } else { crate::app_editor::editor(f, &self.locale) }
                                 ),
                                 true,
                             ));
@@ -732,6 +791,11 @@ impl Admin {
                     }
                     "restart" => {
                         let mut st = self.state.lock().unwrap();
+                        let (sessions, requests) = restart_impact(&mut st);
+                        if sessions + requests > 0 && val("impact") != format!("{sessions}/{requests}") {
+                            *status = 409;
+                            return Ok(self.page("Settings", path, &restart_form(&self.name, sessions, requests), true));
+                        }
                         let next=crate::preferences::Saved::load(&self.dir)?.current.network;
                         match crate::network::reserve(&st.listeners,&next.addresses()?,next.base(self.port)){
                             Ok(sockets)=>st.next_listeners=sockets,
@@ -784,24 +848,52 @@ impl Admin {
                     }
                 }
                 "/clients" => {
-                    let mut host = self.state.lock().unwrap();
-                    match self
-                        .pairs
-                        .lock()
-                        .unwrap()
-                        .change_device(val("device"), val("action"), val("revision"))
-                    {
-                        Ok(owners) => {
-                            if val("action") != "enable" {
-                                for owner in owners {
-                                    host.launches.cancel(owner);
-                                }
-                            }
-                            "Device list updated."
+                    if val("action") == "rename" {
+                        let alias = val("alias").trim();
+                        let devices = self.pairs.lock().unwrap().devices()?;
+                        let device = devices.iter().find(|(id, _)| id == val("device"));
+                        if let Some((id, _)) = device
+                            && alias.chars().count() <= 64
+                            && !alias.chars().any(char::is_control)
+                            && profile::replace(&alias_path(&self.dir, id), alias).is_ok()
+                        {
+                            "Device name saved."
+                        } else {
+                            *status = 400;
+                            "Could not save this device name. Use up to 64 characters."
                         }
-                        Err(_) => {
-                            *status = 409;
-                            "Unable to update this device. Refresh the list."
+                    } else {
+                        let mut host = self.state.lock().unwrap();
+                        if val("action") == "disable" {
+                            let count = host.launches.activity().iter().filter(|(owner, _, _)| owner == val("device")).count();
+                            if count > 0 && val("impact") != count.to_string() {
+                                *status = 409;
+                                return Ok(self.page("Paired devices", path, "<p role=alert>Session activity changed. <a href=/clients>Review devices before disabling.</a></p>", true));
+                            }
+                        }
+                        match self
+                            .pairs
+                            .lock()
+                            .unwrap()
+                            .change_device(val("device"), val("action"), val("revision"))
+                        {
+                            Ok(owners) => {
+                                if val("action") != "enable" {
+                                    for owner in owners {
+                                        host.launches.cancel(owner);
+                                        if matches!(val("action"), "forget" | "forget-all") {
+                                            let id = hex::encode(owner);
+                                            host.last_seen.remove(&id);
+                                            let _ = fs::remove_file(alias_path(&self.dir, &id));
+                                        }
+                                    }
+                                }
+                                "Device list updated."
+                            }
+                            Err(_) => {
+                                *status = 409;
+                                "Unable to update this device. Refresh the list."
+                            }
                         }
                     }
                 }
@@ -873,14 +965,36 @@ impl Admin {
                 if !self.state.lock().unwrap().listeners.is_empty() {
                     body += "<p>Add this PC in Moonlight, then open PIN pairing to approve the connection.</p>";
                 }
+                let activity = self.state.lock().unwrap().launches.activity();
+                let playing = activity.iter().filter(|(_, _, live)| *live).count();
                 body += &format!(
-                    "<section><h2>Licenses and notices</h2><details><summary>GNU General Public License v3</summary><pre class=legal>{}</pre></details><details><summary>Third-party notices</summary><pre class=legal>{}</pre></details></section>",
+                    "<section><h2>Playback</h2><p>Playing: {playing} · Reserved: {}</p>",
+                    activity.len() - playing
+                );
+                for (owner, app, live) in activity {
+                    body += &format!(
+                        "<p>{} · {} · <a href=/clients>{} …{}</a></p>",
+                        esc(&app),
+                        if live { "Playing" } else { "Reserved" },
+                        esc(&device_alias(&self.dir, &owner)),
+                        &owner[56..]
+                    );
+                }
+                if self.state.lock().unwrap().launches.codecs.h264_unavailable {
+                    body += "<p>H.264 is unavailable with the selected encoder.</p>";
+                }
+                body += "<a href=/troubleshooting>Check video formats and diagnostics</a></section><details><summary>Licenses and notices</summary>";
+                body += &format!(
+                    "<section><details><summary>GNU General Public License v3</summary><pre class=legal>{}</pre></details><details><summary>Third-party notices</summary><pre class=legal>{}</pre></details></section></details>",
                     esc(include_str!("../../LICENSE")),
                     esc(include_str!("../../NOTICE"))
                 );
                 "Home"
             }
             "/pin" => {
+                if post && val("action") == "verify" && *status == 200 {
+                    body += "<p><a href=/clients>Check paired devices after verification</a></p>";
+                }
                 let st = self.state.lock().unwrap();
                 let mut rows = String::new();
                 let mut panels = String::new();
@@ -975,8 +1089,16 @@ impl Admin {
                         )
                     );
                 }
+                let (activity, last_seen) = {
+                    let mut state = self.state.lock().unwrap();
+                    (state.launches.activity(), state.last_seen.clone())
+                };
                 for (d, enabled) in devices {
-                    body += &crate::workbench::device(&d, enabled);
+                    let count = activity.iter().filter(|(owner, _, _)| owner == &d).count();
+                    let playing = activity.iter().any(|(owner, _, live)| owner == &d && *live);
+                    let alias = device_alias(&self.dir, &d);
+                    let seen = last_seen.get(&d).map(Instant::elapsed);
+                    body += &crate::workbench::device(&d, &alias, enabled, count, playing, seen);
                 }
                 "Paired devices"
             }
@@ -1046,7 +1168,12 @@ impl Admin {
                     )
                 };
                 body += &format!(
-                    "<section><details><summary>{add}</summary>{}</details></section>",
+                    "<section><details{}><summary>{add}</summary>{}</details></section>",
+                    if catalog.entries.is_empty() {
+                        " open"
+                    } else {
+                        ""
+                    },
                     editor(
                         None,
                         &crate::catalog::App {
@@ -1120,6 +1247,18 @@ impl Admin {
                 "Applications"
             }
             "/config" => {
+                let saved = crate::preferences::Saved::load(&self.dir)?;
+                let mut sinks = std::collections::BTreeSet::new();
+                for key in ["SUNSHINE_ALLOWED_AUDIO_ENDPOINT", "SUNSHINE_AUDIO_ENDPOINT"] {
+                    if let Ok(id) = std::env::var(key)
+                        && !id.is_empty()
+                    {
+                        sinks.insert(id);
+                    }
+                }
+                if !saved.current.audio_sink.is_empty() {
+                    sinks.insert(saved.current.audio_sink.clone());
+                }
                 let search = val("q").to_lowercase();
                 body += &crate::workbench::search("Find a setting", "Search settings", val("q"));
                 let unavailable =
@@ -1166,8 +1305,8 @@ impl Admin {
                             "Map right Alt to Windows",
                             "rightalt",
                         ),
-                        ("keyboard", "Keyboard", "input"),
-                        ("mouse", "Mouse", "input"),
+                        ("keyboard", "Keyboard", "keyboard"),
+                        ("mouse", "Mouse", "mouse"),
                         (
                             "notify_pre_releases",
                             "PreRelease Notifications",
@@ -1179,8 +1318,12 @@ impl Admin {
                         ("max_bitrate", "Maximum bitrate", "max_bitrate"),
                         ("min_threads", "Software encoding threads", "min_threads"),
                         ("keybindings", "Virtual key pairs", "keybindings"),
-                        ("key_repeat_frequency", "Key repeat frequency", "input"),
-                        ("key_repeat_delay", "Key repeat delay", "input"),
+                        (
+                            "key_repeat_frequency",
+                            "Key repeat frequency",
+                            "key_repeat_frequency",
+                        ),
+                        ("key_repeat_delay", "Key repeat delay", "key_repeat_delay"),
                         ("fec_percentage", "Video FEC redundancy", "fec_percentage"),
                         ("packetsize", "Maximum packet size", "packetsize"),
                         ("ping_timeout", "Media ping timeout", "ping_timeout"),
@@ -1206,7 +1349,7 @@ impl Admin {
                                 "fp16_sdr_gamma_encoded",
                             ),
                             ("audio_sink", "Audio sink", "audio_sink"),
-                            ("external_audio", "External audio", "audio_sink"),
+                            ("external_audio", "External audio", "external_audio"),
                             (
                                 "high_resolution_scrolling",
                                 "High-resolution scrolling",
@@ -1233,8 +1376,17 @@ impl Admin {
                             .iter()
                             .any(|v| v.to_lowercase().contains(&search))
                         {
-                            body +=
-                                &format!("<p><a href='#{section}'>{} ({key})</a></p>", esc(label));
+                            if matches!(key, "audio_sink" | "external_audio") && sinks.is_empty() {
+                                body += &format!(
+                                    "<p class=unavailable-audio>{} ({key}) requires a launcher-authorized audio endpoint.</p>",
+                                    esc(label)
+                                );
+                            } else {
+                                body += &format!(
+                                    "<p><a href='#{section}'>{} ({key})</a></p>",
+                                    esc(label)
+                                );
+                            }
                             found += 1;
                         }
                     }
@@ -1243,11 +1395,11 @@ impl Admin {
                     }
                 }
                 body += "<div class=setting-jumps aria-label='Setting groups'><a href='#hostname'>Hostname</a><a href='#file_state'>Profile files</a><a href='#input'>Input</a><a href='#software'>Software encoder</a><a href='#address_family'>Network</a></div>";
-                let saved = fs::read_to_string(self.dir.join("hostname"))?;
+                let hostname = fs::read_to_string(self.dir.join("hostname"))?;
                 body += &format!(
                     "<section><p>Active hostname: <strong>{}</strong></p><form method=post><label>Discovery hostname<input required maxlength=63 id=hostname name=name value='{}'></label><button name=action value=save>Save hostname</button></form>",
                     esc(&self.name),
-                    esc(&saved)
+                    esc(&hostname)
                 );
                 if self.dir.join("hostname.previous").is_file() {
                     body += &form(
@@ -1257,7 +1409,6 @@ impl Admin {
                     );
                 }
                 body += "</section>";
-                let saved = crate::preferences::Saved::load(&self.dir)?;
                 let active = self.state.lock().unwrap().launches.media.clone();
                 let options = |values: &[&str], current: &str| {
                     values
@@ -1273,7 +1424,7 @@ impl Admin {
                 let setting_label =
                     |key: &str, fallback: &str| esc(self.locale.text("config", key, fallback));
                 let mut general = format!(
-                    "<h2>Profile files</h2><label>Paired device state filename<input id=file_state name=file_state value='{}'></label><p>Each .devices.json file has its own enrollment list. A new filename starts empty. Leave blank to use the original list.</p><label>Browser account filename<input id=credentials_file name=credentials_file value='{}'></label><p>Select an existing private profile .account verifier or the original web-account file. Sign in with that account after restarting.</p><p>To change the streaming identity, place a matching 2048-bit RSA key and current certificate in the private profile. Paired clients may require enrollment again. Leave both filenames empty to use the original identity.</p><label>Host private key filename (.key.pem)<input id=pkey name=pkey value='{}'></label><label>Host certificate filename (.cert.pem)<input id=cert name=cert value='{}'></label><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><h2>Host and session defaults</h2><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 name=key_repeat_frequency value={}></label>",
+                    "<h2>Profile files</h2><label>Paired device state filename<input id=file_state name=file_state value='{}'></label><p>Each .devices.json file has its own enrollment list. A new filename starts empty. Leave blank to use the original list.</p><label>Browser account filename<input id=credentials_file name=credentials_file value='{}'></label><p>Select an existing private profile .account verifier or the original web-account file. Sign in with that account after restarting.</p><p>To change the streaming identity, place a matching 2048-bit RSA key and current certificate in the private profile. Paired clients may require enrollment again. Leave both filenames empty to use the original identity.</p><label>Host private key filename (.key.pem)<input id=pkey name=pkey value='{}'></label><label>Host certificate filename (.cert.pem)<input id=cert name=cert value='{}'></label><label>Application catalog filename in this profile<input id=file_apps name=file_apps value='{}'></label><h2>Host and session defaults</h2><label>Minimum event level (0–6)<input type=number min=0 max=6 id=min_log_level name=min_log_level value={}></label><label>Event log filename in this profile<input id=log_path name=log_path placeholder=host.log value='{}'></label><label>Advertised external IP<input id=external_ip name=external_ip value='{}'></label><details><summary>Global preparation commands</summary><p>One JSON argument array per line. Global steps run before application steps and clean up afterward.</p><label>Global before launch<textarea id=global_prepare name=global_prepare>{}</textarea></label><label>Global cleanup<textarea name=global_undo>{}</textarea></label></details><label><input type=checkbox id=stream_audio name=stream_audio {}> Stream audio</label><label><input type=checkbox id=rightalt name=rightalt {}> Map right Alt to Windows</label><label>Key repeat delay (milliseconds, 0 disables)<input type=number id=key_repeat_delay name=key_repeat_delay min=0 max=60000 value={}></label><label>Key repeat frequency (Hz)<input type=number step=any min=0.1 max=120 id=key_repeat_frequency name=key_repeat_frequency value={}></label>",
                     esc(&saved.current.file_state),
                     esc(&saved.current.credentials_file),
                     esc(&saved.current.pkey),
@@ -1311,17 +1462,6 @@ impl Admin {
                     setting_label("notify_pre_releases", "PreRelease Notifications")
                 );
                 if cfg!(windows) {
-                    let mut sinks = std::collections::BTreeSet::new();
-                    for key in ["SUNSHINE_ALLOWED_AUDIO_ENDPOINT", "SUNSHINE_AUDIO_ENDPOINT"] {
-                        if let Ok(id) = std::env::var(key)
-                            && !id.is_empty()
-                        {
-                            sinks.insert(id);
-                        }
-                    }
-                    if !saved.current.audio_sink.is_empty() {
-                        sinks.insert(saved.current.audio_sink.clone());
-                    }
                     if sinks.is_empty() {
                         general += "<p id=audio_sink>Audio uses the application process tree. Selecting an external render endpoint requires a launcher-authorized endpoint.</p>";
                     } else {
@@ -1625,7 +1765,7 @@ impl Admin {
                 let tune_label = setting_label("sw_tune", "Tuning");
                 let encoder_label = setting_label("encoder", "Video encoder");
                 body += &format!(
-                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>{input_label}</h2><label><input type=checkbox name=keyboard {}> {keyboard_label}</label><label><input type=checkbox name=mouse {}> {mouse_label}</label><h2 tabindex=-1 id=software>{software_label}</h2><label for=sw_preset>{preset_label}</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>{tune_label}</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>{network_label}</h2><label>Video FEC redundancy (%)<input id=fec_percentage type=number min=0 max=100 name=fec_percentage value={}></label><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>{encoder_label}</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
+                    "<section><form method=post><input type=hidden name=revision value='{}'>{general}<h2 tabindex=-1 id=input>{input_label}</h2><label><input type=checkbox id=keyboard name=keyboard {}> {keyboard_label}</label><label><input type=checkbox id=mouse name=mouse {}> {mouse_label}</label><h2 tabindex=-1 id=software>{software_label}</h2><label for=sw_preset>{preset_label}</label><select id=sw_preset name=sw_preset>{}</select><label for=sw_tune>{tune_label}</label><select id=sw_tune name=sw_tune>{}</select><label>Virtual key pairs (JSON array)<input id=keybindings name=keybindings value='{}'></label><h2>{network_label}</h2><label>Video FEC redundancy (%)<input id=fec_percentage type=number min=0 max=100 name=fec_percentage value={}></label><label>Maximum packet size (bytes, 0 for negotiated)<input id=packetsize type=number min=0 max=65535 name=packetsize value={}></label><label>Media ping timeout (milliseconds)<input id=ping_timeout type=number min=100 max=600000 name=ping_timeout value={}></label><h2>Video</h2><label>Maximum bitrate (kbit/s, 0 for negotiated)<input id=max_bitrate type=number name=max_bitrate min=0 max=30000 value={}></label><label>Software encoding threads<input id=min_threads type=number min=1 max=64 name=min_threads value={}></label><label for=encoder>{encoder_label}</label><select name=encoder id=encoder>{}</select>{amd}<button name=action value=media>Save stream settings</button></form>",
                     saved.revision,
                     if saved.current.keyboard {
                         "checked"
@@ -1656,11 +1796,8 @@ impl Admin {
                 if active != saved.current {
                     body += "<p>Saved stream settings are waiting for a restart.</p>";
                 }
-                body += &form(
-                    "/config",
-                    "<input type=hidden name=action value=restart>",
-                    "Restart host",
-                );
+                let (sessions, requests) = restart_impact(&mut self.state.lock().unwrap());
+                body += &restart_form(&self.name, sessions, requests);
                 body += "</section>";
                 body += &unavailable;
                 "Settings"
@@ -1668,7 +1805,7 @@ impl Admin {
             "/grants" => {
                 let sessions = self.state.lock().unwrap().launches.playing();
                 if sessions.is_empty() {
-                    body += "<p>No playing sessions.</p>";
+                    body += "<p>No playing sessions. Start playback to grant file access.</p>";
                 }
                 for (id, device, scope) in sessions {
                     body += &crate::workbench::grant(id, &device, &scope);
@@ -1781,5 +1918,31 @@ impl Admin {
             }
         };
         Ok(self.page(title, path, &body, true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn device_names_are_local_to_the_profile_and_certificate() {
+        let dir = std::env::temp_dir().join(super::secret().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let file = super::alias_path(&dir, "abc");
+        super::profile::replace(&file, "Office").unwrap();
+        assert_eq!(super::device_alias(&dir, "abc"), "Office");
+        assert!(super::device_alias(&dir, "def").is_empty());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_confirmation_tracks_live_counts() {
+        let idle = super::restart_form("Desk", 0, 0);
+        assert!(idle.contains("Sign in again") && !idle.contains("name=impact"));
+        for (sessions, requests) in [(1, 0), (0, 2), (1, 2)] {
+            let html = super::restart_form("<Desk>", sessions, requests);
+            assert!(html.contains("required") && html.contains("&lt;Desk&gt;"));
+            assert!(html.contains(&format!("value='{sessions}/{requests}'")));
+        }
     }
 }

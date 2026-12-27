@@ -67,6 +67,32 @@ async function verify(browser, exe, base, label, output) {
       }
     }
     if (label==="after") {
+      const keys = ["key_repeat_delay", "key_repeat_frequency", "keyboard", "mouse"];
+      if (process.platform === "win32") keys.push("external_audio");
+      for (const key of keys) {
+        await page.goto(origin + "/config?q=" + key);
+        if (key === "external_audio" && !(await page.locator("#external_audio").count())) {
+          assert.match(await page.locator(".unavailable-audio").innerText(), /launcher-authorized/);
+          continue;
+        }
+        await page.locator(`main a[href="#${key}"]`).click();
+        assert.equal(await page.locator(":focus").getAttribute("name"), key);
+      }
+      assert.match(await page.locator(".restart").innerText(), /Sign in again/);
+      await page.goto(origin + "/apps");
+      const draft = page.locator("form.app-editor").first();
+      await draft.evaluate(form => {
+        form.closest("details").open = true;
+        form.elements.prepare.closest("details").open = true;
+      });
+      await draft.locator("[name=name]").fill("Draft");
+      await draft.locator("[name=program]").fill(exe);
+      await draft.locator("[name=args]").fill("<draft> & copy");
+      await draft.locator("[name=prepare]").fill("bad JSON");
+      await draft.locator("button[type=submit]:not([formaction])").click();
+      assert.equal(await page.locator(":focus").getAttribute("name"), "prepare");
+      assert.equal(await page.locator("[name=args]").inputValue(), "<draft> & copy");
+      assert.match(await page.locator("main [role=alert]").innerText(), /row 1/);
       await page.goto(origin + "/");
       await page.locator(".mobile-nav > summary").focus();
       await page.keyboard.press("Enter");

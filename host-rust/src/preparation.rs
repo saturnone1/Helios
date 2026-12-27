@@ -31,31 +31,38 @@ impl Step {
 }
 /// Parse rows of JSON argument arrays. Blank undo rows mean that the step requires no cleanup.
 pub fn parse(before: &str, after: &str) -> io::Result<Vec<Step>> {
+    parse_rows(before, after).map_err(|(field, row)| {
+        io::Error::other(format!("Invalid {field} command on row {row}. Supply up to four paired JSON arrays starting with absolute executable paths."))
+    })
+}
+
+/// Identify the failing text area and one-based row without echoing command contents.
+pub fn parse_rows(before: &str, after: &str) -> Result<Vec<Step>, (&'static str, usize)> {
     let before: Vec<_> = before.lines().collect();
     let after: Vec<_> = after.lines().collect();
-    if before.len() > 4 || after.len() > before.len() {
-        return Err(io::Error::other(
-            "Supply at most four paired preparation and cleanup rows.",
-        ));
+    if before.len() > 4 {
+        return Err(("prepare", 5));
+    }
+    if after.len() > before.len() {
+        return Err(("undo", before.len() + 1));
     }
     let mut steps = Vec::new();
     for (i, row) in before.iter().enumerate() {
-        let undo = after
+        let prepare: Vec<String> = serde_json::from_str(row).map_err(|_| ("prepare", i + 1))?;
+        if !valid_command(&prepare) {
+            return Err(("prepare", i + 1));
+        }
+        let undo: Vec<String> = after
             .get(i)
             .filter(|row| !row.trim().is_empty())
             .map(|r| serde_json::from_str(r))
-            .transpose()?
+            .transpose()
+            .map_err(|_| ("undo", i + 1))?
             .unwrap_or_default();
-        let step = Step {
-            prepare: serde_json::from_str(row)?,
-            undo,
-        };
-        if !step.valid() {
-            return Err(io::Error::other(
-                "Each command must begin with an existing absolute executable path.",
-            ));
+        if !undo.is_empty() && !valid_command(&undo) {
+            return Err(("undo", i + 1));
         }
-        steps.push(step);
+        steps.push(Step { prepare, undo });
     }
     Ok(steps)
 }
@@ -159,6 +166,11 @@ mod tests {
         let exe = std::env::current_exe().unwrap().display().to_string();
         let before = serde_json::to_string(&vec![&exe, "--list"]).unwrap();
         let steps = parse(&before, &before).unwrap();
+        assert_eq!(parse_rows(&before, "bad"), Err(("undo", 1)));
+        assert_eq!(
+            parse_rows(&format!("{before}\nbad"), ""),
+            Err(("prepare", 2))
+        );
         assert_eq!(steps.len(), 1);
         assert!(parse("", &before).is_err());
         assert!(parse("not JSON", "").is_err());
