@@ -34,7 +34,8 @@ All pages, in English and Korean, with notes on how they were captured: [docs/sc
   the Steam audio driver install; the web UI shows license and notices without internet access.
 - **Stricter paired-client handling** in `src/nvhttp.cpp` and `src/rtsp.cpp`, with unit tests.
 - **Linux X11 output resizing**, **Windows sign-in display access** and **safer file writes**.
-- **Everything else from Sunshine is kept**; no upstream file was deleted.
+- **Everything else from Sunshine is kept**, except the unreachable Featured Apps page; the old web UI sources are kept on the
+  [`archive/old-ui`](https://github.com/saturnone1/Helios/tree/archive/old-ui) branch.
 
 What differs from Sunshine, row by row: [docs/helios-vs-sunshine.md](docs/helios-vs-sunshine.md). Helios does not claim
 better speed, quality or latency than Sunshine; that has not been measured.
