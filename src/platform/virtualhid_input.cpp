@@ -740,7 +740,7 @@ namespace platf::virtualhid {
     };
     const auto create_profile = [&](std::string_view selection) {
       auto profile = profile_for_name(selection).profile();
-      profile.name = std::format("Sunshine {}", profile.name);
+      profile.name = std::format("Helios {}", profile.name);
       apply_target_seat(profile);
       BOOST_LOG(info) << "Gamepad "sv << id.globalIndex << " will be "sv << profile.name
                       << (config::input.gamepad == "auto"sv ? ""sv : " (manual selection)"sv);

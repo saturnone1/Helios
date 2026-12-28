@@ -458,7 +458,9 @@ namespace rtsp_stream {
         return -1;
       }
 
+#ifndef _WIN32
       acceptor.set_option(boost::asio::socket_base::reuse_address {true});
+#endif
 
       auto bind_addr_str = net::get_bind_address(af);
       const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
@@ -1402,8 +1404,17 @@ namespace rtsp_stream {
     server.map("PLAY"sv, &cmd_play);
 
     boost::system::error_code ec;
-    if (server.bind(net::af_from_enum_string(config::sunshine.address_family), net::map_port(rtsp_stream::RTSP_SETUP_PORT), ec)) {
-      BOOST_LOG(fatal) << "Couldn't bind RTSP server to port ["sv << net::map_port(rtsp_stream::RTSP_SETUP_PORT) << "], " << ec.message();
+    const auto rtsp_port = net::map_port(rtsp_stream::RTSP_SETUP_PORT);
+    if (server.bind(net::af_from_enum_string(config::sunshine.address_family), rtsp_port, ec)) {
+      lifetime::set_exit_code(1);
+      report_startup_error(
+        "Helios Startup Error",
+        std::format(
+          "Couldn't bind RTSP server to TCP port {}: {}\nAnother process may already be using this port.",
+          rtsp_port,
+          ec.message()
+        )
+      );
       shutdown_event->raise(true);
 
       return;

@@ -24,6 +24,10 @@ extern "C" {
 #endif
 }
 
+#ifdef _WIN32
+  #include "platform/windows/utf_utils.h"
+#endif
+
 using namespace std::literals;
 
 std::string get_launch_ui_url(const std::optional<std::string> &path) {
@@ -74,10 +78,14 @@ namespace lifetime {
   char **argv;  ///< Command-line argument vector.
   std::atomic_int desired_exit_code;  ///< Desired exit code.
 
-  void exit_sunshine(int exit_code, bool async) {
-    // Store the exit code of the first exit_sunshine() call
+  void set_exit_code(int exit_code) {
     int zero = 0;
     desired_exit_code.compare_exchange_strong(zero, exit_code);
+  }
+
+  void exit_sunshine(int exit_code, bool async) {
+    // Store the exit code of the first exit_sunshine() call
+    set_exit_code(exit_code);
 
     // Raise SIGINT to start termination
     std::raise(SIGINT);
@@ -106,6 +114,33 @@ void log_publisher_data() {
   BOOST_LOG(info) << "Package Publisher: "sv << SUNSHINE_PUBLISHER_NAME;
   BOOST_LOG(info) << "Publisher Website: "sv << SUNSHINE_PUBLISHER_WEBSITE;
   BOOST_LOG(info) << "Get support: "sv << SUNSHINE_PUBLISHER_ISSUE_URL;
+}
+
+void report_startup_error(std::string_view title, std::string_view message) {
+  BOOST_LOG(fatal) << title << ": "sv << message;
+  logging::log_flush();
+  std::cerr << title << ": "sv << message << std::endl;
+
+#ifdef _WIN32
+  if (!config::sunshine.system_tray) {
+    return;
+  }
+
+  // Allow tests and automated tooling to suppress modal dialogs while keeping system_tray enabled.
+  if (GetEnvironmentVariableW(L"SUNSHINE_NO_ERROR_DIALOG", nullptr, 0) > 0) {
+    return;
+  }
+
+  // Never show a modal dialog from a non-interactive Windows service session (Session 0).
+  DWORD session_id = 0;
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session_id) || session_id == 0) {
+    return;
+  }
+
+  const auto wtitle = utf_utils::from_utf8(std::string(title));
+  const auto wmessage = utf_utils::from_utf8(std::string(message));
+  MessageBoxW(nullptr, wmessage.c_str(), wtitle.c_str(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
 }
 
 #ifdef _WIN32
@@ -221,7 +256,7 @@ namespace service_ctrl {
   bool start_service() {
     service_controller sc {SERVICE_QUERY_STATUS | SERVICE_START};
 
-    std::cout << "Starting Sunshine..."sv;
+    std::cout << "Starting Helios..."sv;
 
     // This operation is asynchronous, so we must wait for it to complete
     if (!sc.start_service()) {

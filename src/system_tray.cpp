@@ -596,7 +596,7 @@ namespace system_tray {
     const auto displayed_version = version.empty() ? "unknown" : std::format("v{}", version);
     auto &notification_text = virtualhid_driver_notification_text_storage();
     notification_text = std::format(
-      "Installed Virtual HID Broker {} is not supported by this version of Sunshine. Supported versions: {}. Restart Sunshine after updating. Click for instructions.",
+      "Installed Virtual HID Broker {} is not supported by this version of Helios. Supported versions: {}. Restart Helios after updating. Click for instructions.",
       displayed_version,
       supported_versions
     );
@@ -933,7 +933,7 @@ namespace system_tray {
     tray.notification_title = "Helios Updates";
     tray.notification_cb = nullptr;
     if (!result.upstream.empty()) {
-      message = std::format("Sunshine {} is on GitHub. ", result.upstream);
+      message = std::format("Helios {} is on GitHub. ", result.upstream);
       if (result.status == failed) {
         message += "Could not verify your package source.";
       } else if (result.status == available) {

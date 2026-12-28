@@ -14,7 +14,7 @@ const prelogin = computed({
   <section v-if="platform === 'linux' || platform === 'windows'" class="mb-4" aria-labelledby="session-host-title">
     <h3 id="session-host-title" class="h5">로그인 화면 연결</h3>
     <p class="text-muted" role="status">
-      {{ managed ? 'Sunshine 서비스가 이 PC의 로그인 화면과 사용자 세션을 관리하고 있습니다.' : '설치 프로그램에서 Sunshine 서비스를 설치·활성화하면 이 설정을 사용할 수 있습니다.' }}
+      {{ managed ? 'Helios 서비스가 이 PC의 로그인 화면과 사용자 세션을 관리하고 있습니다.' : '설치 프로그램에서 Helios 서비스를 설치·활성화하면 이 설정을 사용할 수 있습니다.' }}
     </p>
     <div class="form-check form-switch mb-2">
       <input id="session_host_prelogin" class="form-check-input" type="checkbox" role="switch"

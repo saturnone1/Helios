@@ -39,6 +39,7 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "main.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "platform/permissions.h"
 #include "process.h"
@@ -260,7 +261,7 @@ int main(int argc, char *argv[]) {
   // logging can begin at this point
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
-  BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+  BOOST_LOG(info) << "Helios version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
 
   // Log publisher metadata
   log_publisher_data();
@@ -335,7 +336,7 @@ int main(int argc, char *argv[]) {
     auto wnd = CreateWindowExA(
       0,
       wnd_class.lpszClassName,
-      "Sunshine Session Monitor Window",
+      "Helios Session Monitor Window",
       0,
       CW_USEDEFAULT,
       CW_USEDEFAULT,
@@ -393,7 +394,7 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
     auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+      BOOST_LOG(fatal) << "10 seconds passed, yet Helios is still running: Forcing shutdown"sv;
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -413,7 +414,7 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
     auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+      BOOST_LOG(fatal) << "10 seconds passed, yet Helios is still running: Forcing shutdown"sv;
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -471,11 +472,24 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
 
 #ifdef _WIN32
-    BOOST_LOG(fatal) << "To relaunch Sunshine successfully, use the shortcut in the Start Menu. Do not run Sunshine.exe manually."sv;
+    BOOST_LOG(fatal) << "To relaunch Helios successfully, use the shortcut in the Start Menu. Do not run sunshine.exe manually."sv;
     std::this_thread::sleep_for(10s);
 #endif
 
     return -1;
+  }
+
+  const auto port_check = net::check_ports(
+    net::af_from_enum_string(config::sunshine.address_family),
+    config::sunshine.bind_address,
+    net::required_ports(config::sunshine.port)
+  );
+  if (port_check.has_fatal_conflict()) {
+    report_startup_error("Helios Startup Error", net::format_port_conflicts(port_check));
+    return 1;
+  }
+  if (!port_check.conflicts.empty()) {
+    BOOST_LOG(warning) << net::format_port_conflicts(port_check);
   }
 
   std::unique_ptr<platf::deinit_t> mDNS;
@@ -500,8 +514,8 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
   // If we're using the default port and GameStream is enabled, warn the user
   if (config::sunshine.port == 47989 && is_gamestream_enabled()) {
-    BOOST_LOG(fatal) << "GameStream is still enabled in GeForce Experience! This *will* cause streaming problems with Sunshine!"sv;
-    BOOST_LOG(fatal) << "Disable GameStream on the SHIELD tab in GeForce Experience or change the Port setting on the Advanced tab in the Sunshine Web UI."sv;
+    BOOST_LOG(fatal) << "GameStream is still enabled in GeForce Experience! This *will* cause streaming problems with Helios!"sv;
+    BOOST_LOG(fatal) << "Disable GameStream on the SHIELD tab in GeForce Experience or change the Port setting on the Advanced tab in the Helios Web UI."sv;
   }
 #endif
 
@@ -537,7 +551,7 @@ int main(int argc, char *argv[]) {
     permission_watcher = std::jthread([](std::stop_token stop) {
       while (!stop.stop_requested()) {
         if (platf::required_permissions_granted(platf::get_permission_statuses())) {
-          BOOST_LOG(info) << "Required permissions granted; restarting Sunshine"sv;
+          BOOST_LOG(info) << "Required permissions granted; restarting Helios"sv;
           platf::restart();
           return;
         }
@@ -548,6 +562,9 @@ int main(int argc, char *argv[]) {
 
   auto update_worker = updates::start(tray_is_enabled && config::sunshine.system_tray ? &system_tray::show_update_result : nullptr);
   mainThreadLoop(shutdown_event);
+  if (tray_is_enabled && config::sunshine.system_tray) {
+    system_tray::end_tray();
+  }
   update_worker.request_stop();
 
   permission_watcher.request_stop();

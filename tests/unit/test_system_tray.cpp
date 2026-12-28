@@ -262,11 +262,11 @@ namespace {
     system_tray::show_update_result({updates::status_e::available, "v2026.101.10"});
     verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios v2026.101.10 is available. Click to view release notes.", 0, true);
     system_tray::show_update_result({updates::status_e::current, {}, "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
     system_tray::show_update_result({updates::status_e::failed, {}, "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
     system_tray::show_update_result({updates::status_e::available, "v2026.101.10", "v2026.101.11"});
-    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Sunshine v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
+    verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
     system_tray::show_update_result({updates::status_e::current, {}});
     verify_state(2, "Streaming started for Moonlight", "Helios Updates", "Helios is up to date.", 0, false);
     system_tray::show_update_result({updates::status_e::failed, {}});
@@ -574,7 +574,7 @@ TEST_F(SystemTrayTest, NotifiesWhenVirtualHidDriverIsUnsupported) {
 
   const auto &tray_data = system_tray::tray_data_for_testing();
   const auto expected_notification = std::format(
-    "Installed Virtual HID Broker v2026.829.2338.54 is not supported by this version of Sunshine. Supported versions: {}. Restart Sunshine after updating. Click for instructions.",
+    "Installed Virtual HID Broker v2026.829.2338.54 is not supported by this version of Helios. Supported versions: {}. Restart Helios after updating. Click for instructions.",
     supported_versions
   );
   EXPECT_STREQ(tray_data.notification_title, "Update Virtual HID Broker");
