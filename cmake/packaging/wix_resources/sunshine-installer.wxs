@@ -12,7 +12,7 @@
             <RegistryValue Root="HKCU" Key="Software\LizardByte\Sunshine" Name="installed_root" Type="integer" Value="1" KeyPath="yes"/>
         </Component>
         <Directory Id="ProgramMenuSubfolder" Name="LizardByte">
-            <Directory Id="ProgramMenuSunshineFolder" Name="Sunshine">
+            <Directory Id="ProgramMenuSunshineFolder" Name="Helios">
                 <Component Id="ApplicationShortcut" Guid="*">
                     <Shortcut Id="ApplicationStartMenuShortcut"
                               Name="Helios"
@@ -26,7 +26,7 @@
                 </Component>
                 <Component Id="DocumentationShortcut" Guid="*">
                     <util:InternetShortcut Id="DocumentationLink"
-                                           Name="Sunshine Documentation"
+                                           Name="Helios Documentation"
                                            Target="https://docs.lizardbyte.dev/projects/sunshine"
                                            Type="url"/>
                     <RemoveFolder Id="CleanUpDocsShortCut" Directory="ProgramMenuSunshineFolder" On="uninstall"/>

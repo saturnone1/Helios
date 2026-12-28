@@ -592,7 +592,7 @@ namespace platf {
       BOOST_LOG(debug) << "Display wake attempt did not expose the requested display ["sv << display_name << ']';
     }
 
-    auto display_power_guard = display_device::keep_display_awake("Sunshine display capture");
+    auto display_power_guard = display_device::keep_display_awake("Helios display capture");
     if (display_power_guard) {
       BOOST_LOG(debug) << "Keeping display awake for capture"sv;
     } else {

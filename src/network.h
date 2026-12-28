@@ -5,9 +5,13 @@
 #pragma once
 
 // standard includes
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
@@ -179,9 +183,79 @@ namespace net {
   int encryption_mode_for_address(boost::asio::ip::address address);
 
   /**
+   * @brief Transport protocol of a required or probed port.
+   */
+  enum class port_protocol_e {
+    TCP,  ///< TCP listening socket.
+    UDP  ///< UDP bound socket.
+  };
+
+  /**
+   * @brief Description of a port Helios requires at startup or during streaming.
+   */
+  struct port_requirement_t {
+    std::string_view service;  ///< Human-readable service name (e.g. "GameStream HTTP").
+    port_protocol_e protocol;  ///< Transport protocol (TCP or UDP).
+    std::uint16_t port;  ///< Concrete port number to check.
+    bool required_at_startup;  ///< True if failure to bind prevents Helios from starting.
+  };
+
+  /**
+   * @brief Details about a port that could not be bound or is already occupied.
+   */
+  struct port_conflict_t {
+    std::string service;  ///< Human-readable service name.
+    port_protocol_e protocol;  ///< Transport protocol (TCP or UDP).
+    std::uint16_t port;  ///< Conflicting port number.
+    bool required_at_startup;  ///< True if this conflict blocks startup.
+    std::string reason;  ///< OS error message or conflict description.
+    std::optional<std::uint32_t> owner_pid;  ///< Conflicting process ID if detected.
+    std::string owner_name;  ///< Conflicting process executable name if detected.
+  };
+
+  /**
+   * @brief Result of validating bind configuration and probing required ports.
+   */
+  struct port_check_result_t {
+    std::vector<port_conflict_t> conflicts;  ///< All detected port conflicts.
+    bool invalid_bind_address = false;  ///< True if configured bind_address could not be parsed.
+    std::string bind_address;  ///< Bind address that was probed.
+    std::string bind_address_error;  ///< Parse error message when invalid_bind_address is true.
+
+    /**
+     * @brief Check whether any conflict blocks startup.
+     * @return True if bind_address is invalid or any required startup port is unavailable.
+     */
+    bool has_fatal_conflict() const;
+  };
+
+  /**
+   * @brief Build the standard list of TCP and UDP ports derived from a base port.
+   * @param base_port Configured GameStream HTTP base port (default 47989).
+   * @return Ordered list of startup TCP and streaming UDP port requirements.
+   */
+  std::vector<port_requirement_t> required_ports(std::uint16_t base_port);
+
+  /**
+   * @brief Probe the requested TCP and UDP ports for conflicts on the target bind address.
+   * @param af Configured address family.
+   * @param bind_address_str Configured bind address, or empty for wildcard.
+   * @param requirements List of ports to validate and probe.
+   * @return Aggregated port conflict details, including conflicting process info when available.
+   */
+  port_check_result_t check_ports(af_e af, std::string_view bind_address_str, const std::vector<port_requirement_t> &requirements);
+
+  /**
+   * @brief Format a human-readable diagnostic report for detected port conflicts.
+   * @param result Port check result containing conflicts or bind-address errors.
+   * @return Multi-line diagnostic summary suitable for logs and user alerts.
+   */
+  std::string format_port_conflicts(const port_check_result_t &result);
+
+  /**
    * @brief Returns a string for use as the instance name for mDNS.
    * @param hostname The hostname to use for instance name generation.
-   * @return Hostname-based instance name or "Sunshine" if hostname is invalid.
+   * @return Hostname-based instance name or "Helios" if hostname is invalid.
    */
   std::string mdns_instance_name(const std::string_view &hostname);
 }  // namespace net

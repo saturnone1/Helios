@@ -50,7 +50,7 @@ using namespace std::literals;
 
 namespace nvhttp {
 
-  static constexpr std::string_view EMPTY_PROPERTY_TREE_ERROR_MSG = "Property tree is empty. Probably, control flow got interrupted by an unexpected C++ exception. This is a bug in Sunshine. Moonlight-qt will report Malformed XML (missing root element)."sv;
+  static constexpr std::string_view EMPTY_PROPERTY_TREE_ERROR_MSG = "Property tree is empty. Probably, control flow got interrupted by an unexpected C++ exception. This is a bug in Helios. Moonlight-qt will report Malformed XML (missing root element)."sv;
 
   namespace fs = std::filesystem;
   namespace pt = boost::property_tree;
@@ -1993,7 +1993,11 @@ namespace nvhttp {
     // Keep-alive requests must be authorized again after a pairing is revoked.
     https_server.protect_resources();
 
+#ifdef _WIN32
+    https_server.config.reuse_address = false;
+#else
     https_server.config.reuse_address = true;
+#endif
     https_server.config.address = net::get_bind_address(address_family);
     https_server.config.port = port_https;
 
@@ -2003,22 +2007,43 @@ namespace nvhttp {
       pair<SimpleWeb::HTTP>(resp, req);
     };
 
+#ifdef _WIN32
+    http_server.config.reuse_address = false;
+#else
     http_server.config.reuse_address = true;
+#endif
     http_server.config.address = net::get_bind_address(address_family);
     http_server.config.port = port_http;
 
     auto accept_and_run = [&](auto *web_server) {
+      if (shutdown_event->peek()) {
+        return;
+      }
       try {
         std::string name = "nvhttp::" + std::to_string(web_server->config.port);
         platf::set_thread_name(name);
-        web_server->start();
+        web_server->start([&](unsigned short) {
+          if (shutdown_event->peek()) {
+            web_server->stop();
+          }
+        });
       } catch (boost::system::system_error &err) {
         // It's possible the exception gets thrown after calling http_server->stop() from a different thread
         if (shutdown_event->peek()) {
           return;
         }
 
-        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_https << "]: "sv << err.what();
+        const auto failed_port = web_server->config.port;
+        lifetime::set_exit_code(1);
+        report_startup_error(
+          "Helios Startup Error",
+          std::format(
+            "Couldn't start GameStream server on TCP port {} ({}): {}\nAnother process may already be using this port.",
+            failed_port,
+            web_server->config.address,
+            err.what()
+          )
+        );
         shutdown_event->raise(true);
         return;
       }

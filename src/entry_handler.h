@@ -94,6 +94,12 @@ namespace lifetime {
   extern std::atomic_int desired_exit_code;
 
   /**
+   * @brief Record a non-zero exit code if one has not already been set.
+   * @param exit_code The exit code to return from main().
+   */
+  void set_exit_code(int exit_code);
+
+  /**
    * @brief Terminates Sunshine gracefully with the provided exit code.
    * @param exit_code The exit code to return from main().
    * @param async Specifies whether our termination will be non-blocking.
@@ -117,6 +123,13 @@ namespace lifetime {
  * @brief Log the publisher metadata provided from CMake.
  */
 void log_publisher_data();
+
+/**
+ * @brief Report a fatal startup or port-binding error to logs, stderr, and interactive Windows UI.
+ * @param title Short dialog/alert title.
+ * @param message Detailed multi-line error description.
+ */
+void report_startup_error(std::string_view title, std::string_view message);
 
 #ifdef _WIN32
 /**

@@ -618,7 +618,7 @@ namespace confighttp {
 
     const SimpleWeb::CaseInsensitiveMultimap headers {
       {"Content-Type", "application/json"},
-      {"WWW-Authenticate", R"(Basic realm="Sunshine Gamestream Host", charset="UTF-8")"},
+      {"WWW-Authenticate", R"(Basic realm="Helios Gamestream Host", charset="UTF-8")"},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"}
     };
@@ -1776,7 +1776,7 @@ namespace confighttp {
       std::istringstream session_preferences(config_stream.str());
       session_host::read(session_preferences);
       if (file_handler::write_file_atomic(config::sunshine.config_file.c_str(), config_stream.str()) != 0) {
-        throw std::runtime_error("Unable to save Sunshine configuration");
+        throw std::runtime_error("Unable to save Helios configuration");
       }
       output_tree["status"] = true;
       send_response(response, output_tree);
@@ -2782,16 +2782,27 @@ namespace confighttp {
 
     register_web_ui_routes(server);
 
+#ifdef _WIN32
+    server.config.reuse_address = false;
+#else
     server.config.reuse_address = true;
+#endif
     server.config.address = net::get_bind_address(address_family);
     server.config.port = port_https;
 
     const auto display_addr = net::get_bind_address_url_host();
 
     auto accept_and_run = [&](auto *https_server) {
+      if (shutdown_event->peek()) {
+        return;
+      }
       try {
         platf::set_thread_name("confighttp::tcp");
-        https_server->start([&display_addr](const unsigned short port) {
+        https_server->start([&](const unsigned short port) {
+          if (shutdown_event->peek()) {
+            https_server->stop();
+            return;
+          }
           BOOST_LOG(info) << "Configuration UI available at [https://"sv << display_addr << ":" << port << "]";
         });
       } catch (boost::system::system_error &err) {
@@ -2800,7 +2811,16 @@ namespace confighttp {
           return;
         }
 
-        BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << err.what();
+        lifetime::set_exit_code(1);
+        report_startup_error(
+          "Helios Startup Error",
+          std::format(
+            "Couldn't start Configuration Web UI HTTPS server on TCP port {} ({}): {}\nAnother process may already be using this port.",
+            port_https,
+            https_server->config.address,
+            err.what()
+          )
+        );
         shutdown_event->raise(true);
         return;
       }

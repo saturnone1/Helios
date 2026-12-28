@@ -4,13 +4,24 @@
  */
 // standard includes
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <format>
 #include <sstream>
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
+#include "rtsp.h"
+#include "stream.h"
 #include "utility.h"
+
+#ifdef _WIN32
+  #include <iphlpapi.h>
+#endif
 
 using namespace std::literals;
 
@@ -262,20 +273,399 @@ namespace net {
 
   std::uint16_t map_port(int port) {
     // calculate the port from the config port
-    auto mapped_port = (std::uint16_t) ((int) config::sunshine.port + port);
+    const int raw_port = static_cast<int>(config::sunshine.port) + port;
 
     // Ensure port is in the range of 1024-65535
-    if (mapped_port < 1024 || mapped_port > 65535) {
-      BOOST_LOG(warning) << "Port out of range: "sv << mapped_port;
+    if (raw_port < 1024 || raw_port > 65535) {
+      BOOST_LOG(warning) << "Port out of range: "sv << raw_port;
     }
 
-    return mapped_port;
+    return static_cast<std::uint16_t>(raw_port);
+  }
+
+  namespace {
+    /**
+     * @brief Information about an OS process holding a conflicting socket.
+     */
+    struct port_owner_t {
+      std::uint32_t pid = 0;  ///< Process identifier.
+      std::string name;  ///< Executable file name if accessible.
+    };
+
+#ifdef _WIN32
+    /**
+     * @brief Resolve the executable filename for a Windows process ID.
+     * @param pid Process ID to query.
+     * @return UTF-8 executable basename, or empty string if inaccessible.
+     */
+    std::string process_name_from_pid(std::uint32_t pid) {
+      if (pid == 0) {
+        return "System Idle Process";
+      }
+      if (pid == 4) {
+        return "System";
+      }
+
+      HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!process) {
+        return {};
+      }
+      auto close_guard = util::fail_guard([process]() {
+        CloseHandle(process);
+      });
+
+      std::wstring path_buf(1024, L'\0');
+      DWORD size = static_cast<DWORD>(path_buf.size());
+      if (!QueryFullProcessImageNameW(process, 0, path_buf.data(), &size) || size == 0) {
+        return {};
+      }
+      path_buf.resize(size);
+      return std::filesystem::path(path_buf).filename().string();
+    }
+
+    /**
+     * @brief Check whether two IPv4 addresses conflict on the same port.
+     * @param requested Requested bind address.
+     * @param existing Existing bound address from Windows IP Helper table.
+     * @return True when either address is wildcard or both match.
+     */
+    bool ipv4_addresses_conflict(const ip::address &requested, DWORD existing_addr_nbo) {
+      const auto existing = ip::address_v4(ntohl(existing_addr_nbo));
+      if (existing.is_unspecified()) {
+        return true;
+      }
+      if (requested.is_unspecified()) {
+        return true;
+      }
+      const auto norm = normalize_address(requested);
+      return norm.is_v4() && norm.to_v4() == existing;
+    }
+
+    /**
+     * @brief Check whether two IPv6 addresses conflict on the same port.
+     * @param requested Requested bind address.
+     * @param existing_bytes Raw 16-byte IPv6 address from Windows IP Helper table.
+     * @return True when either address is wildcard or both match.
+     */
+    bool ipv6_addresses_conflict(const ip::address &requested, const UCHAR (&existing_bytes)[16]) {
+      ip::address_v6::bytes_type bytes {};
+      std::copy(std::begin(existing_bytes), std::end(existing_bytes), bytes.begin());
+      const auto existing = ip::address_v6(bytes);
+      if (existing.is_unspecified()) {
+        return true;
+      }
+      if (requested.is_unspecified()) {
+        return true;
+      }
+      return requested.is_v6() && requested.to_v6() == existing;
+    }
+
+    /**
+     * @brief Look up an existing Windows process listening on a TCP port.
+     * @param af Effective address family being bound.
+     * @param requested_addr Target bind address.
+     * @param port Target TCP port number.
+     * @return Owner process metadata if another process is listening on a conflicting endpoint.
+     */
+    std::optional<port_owner_t> find_windows_tcp_owner(af_e af, const ip::address &requested_addr, std::uint16_t port) {
+      const DWORD self_pid = GetCurrentProcessId();
+      const DWORD port_nbo = htons(port);
+
+      auto query_v4 = [&]() -> std::optional<port_owner_t> {
+        ULONG size = 0;
+        if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
+          return std::nullopt;
+        }
+        std::vector<BYTE> buffer(size);
+        if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
+          return std::nullopt;
+        }
+        const auto *table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buffer.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+          const auto &row = table->table[i];
+          if (static_cast<WORD>(row.dwLocalPort) == port_nbo &&
+              row.dwOwningPid != self_pid &&
+              ipv4_addresses_conflict(requested_addr, row.dwLocalAddr)) {
+            return port_owner_t {row.dwOwningPid, process_name_from_pid(row.dwOwningPid)};
+          }
+        }
+        return std::nullopt;
+      };
+
+      auto query_v6 = [&]() -> std::optional<port_owner_t> {
+        ULONG size = 0;
+        if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
+          return std::nullopt;
+        }
+        std::vector<BYTE> buffer(size);
+        if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
+          return std::nullopt;
+        }
+        const auto *table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID *>(buffer.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+          const auto &row = table->table[i];
+          if (static_cast<WORD>(row.dwLocalPort) == port_nbo &&
+              row.dwOwningPid != self_pid &&
+              ipv6_addresses_conflict(requested_addr, row.ucLocalAddr)) {
+            return port_owner_t {row.dwOwningPid, process_name_from_pid(row.dwOwningPid)};
+          }
+        }
+        return std::nullopt;
+      };
+
+      if (af == IPV4 || requested_addr.is_v4()) {
+        return query_v4();
+      }
+      if (auto owner = query_v6()) {
+        return owner;
+      }
+      // Dual-stack wildcard "::" also conflicts with IPv4 listeners on the same port.
+      if (requested_addr.is_unspecified()) {
+        return query_v4();
+      }
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Look up an existing Windows process bound to a UDP port.
+     * @param af Effective address family being bound.
+     * @param requested_addr Target bind address.
+     * @param port Target UDP port number.
+     * @return Owner process metadata if another process holds a conflicting UDP socket.
+     */
+    std::optional<port_owner_t> find_windows_udp_owner(af_e af, const ip::address &requested_addr, std::uint16_t port) {
+      const DWORD self_pid = GetCurrentProcessId();
+      const DWORD port_nbo = htons(port);
+
+      auto query_v4 = [&]() -> std::optional<port_owner_t> {
+        ULONG size = 0;
+        if (GetExtendedUdpTable(nullptr, &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) != ERROR_INSUFFICIENT_BUFFER) {
+          return std::nullopt;
+        }
+        std::vector<BYTE> buffer(size);
+        if (GetExtendedUdpTable(buffer.data(), &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) != NO_ERROR) {
+          return std::nullopt;
+        }
+        const auto *table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID *>(buffer.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+          const auto &row = table->table[i];
+          if (static_cast<WORD>(row.dwLocalPort) == port_nbo &&
+              row.dwOwningPid != self_pid &&
+              ipv4_addresses_conflict(requested_addr, row.dwLocalAddr)) {
+            return port_owner_t {row.dwOwningPid, process_name_from_pid(row.dwOwningPid)};
+          }
+        }
+        return std::nullopt;
+      };
+
+      auto query_v6 = [&]() -> std::optional<port_owner_t> {
+        ULONG size = 0;
+        if (GetExtendedUdpTable(nullptr, &size, FALSE, AF_INET6, UDP_TABLE_OWNER_PID, 0) != ERROR_INSUFFICIENT_BUFFER) {
+          return std::nullopt;
+        }
+        std::vector<BYTE> buffer(size);
+        if (GetExtendedUdpTable(buffer.data(), &size, FALSE, AF_INET6, UDP_TABLE_OWNER_PID, 0) != NO_ERROR) {
+          return std::nullopt;
+        }
+        const auto *table = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID *>(buffer.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+          const auto &row = table->table[i];
+          if (static_cast<WORD>(row.dwLocalPort) == port_nbo &&
+              row.dwOwningPid != self_pid &&
+              ipv6_addresses_conflict(requested_addr, row.ucLocalAddr)) {
+            return port_owner_t {row.dwOwningPid, process_name_from_pid(row.dwOwningPid)};
+          }
+        }
+        return std::nullopt;
+      };
+
+      if (af == IPV4 || requested_addr.is_v4()) {
+        return query_v4();
+      }
+      if (auto owner = query_v6()) {
+        return owner;
+      }
+      if (requested_addr.is_unspecified()) {
+        return query_v4();
+      }
+      return std::nullopt;
+    }
+#endif
+
+    /**
+     * @brief Check whether a process executable name looks like Helios or Sunshine.
+     * @param name Executable basename.
+     * @return True if name matches sunshine or helios (case-insensitive).
+     */
+    bool is_helios_or_sunshine_process(std::string_view name) {
+      std::string lower;
+      lower.reserve(name.size());
+      for (const unsigned char ch : name) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+      }
+      return lower == "sunshine.exe" || lower == "sunshine" || lower == "helios.exe" || lower == "helios";
+    }
+  }  // namespace
+
+  bool port_check_result_t::has_fatal_conflict() const {
+    if (invalid_bind_address) {
+      return true;
+    }
+    return std::any_of(conflicts.begin(), conflicts.end(), [](const port_conflict_t &conflict) {
+      return conflict.required_at_startup;
+    });
+  }
+
+  std::vector<port_requirement_t> required_ports(const std::uint16_t base_port) {
+    auto offset_port = [base_port](const int offset) {
+      return static_cast<std::uint16_t>(static_cast<int>(base_port) + offset);
+    };
+
+    return {
+      {"GameStream HTTPS"sv, port_protocol_e::TCP, offset_port(nvhttp::PORT_HTTPS), true},
+      {"GameStream HTTP"sv, port_protocol_e::TCP, offset_port(nvhttp::PORT_HTTP), true},
+      {"Web UI HTTPS"sv, port_protocol_e::TCP, offset_port(confighttp::PORT_HTTPS), true},
+      {"RTSP"sv, port_protocol_e::TCP, offset_port(rtsp_stream::RTSP_SETUP_PORT), true},
+      {"Video UDP"sv, port_protocol_e::UDP, offset_port(stream::VIDEO_STREAM_PORT), false},
+      {"Control UDP"sv, port_protocol_e::UDP, offset_port(stream::CONTROL_PORT), false},
+      {"Audio UDP"sv, port_protocol_e::UDP, offset_port(stream::AUDIO_STREAM_PORT), false},
+    };
+  }
+
+  port_check_result_t check_ports(af_e af, std::string_view bind_address_str, const std::vector<port_requirement_t> &requirements) {
+    port_check_result_t result;
+
+    if (bind_address_str.empty()) {
+      result.bind_address = std::string(af_to_any_address_string(af));
+    } else {
+      result.bind_address = std::string(bind_address_str);
+    }
+
+    boost::system::error_code addr_ec;
+    const auto bind_addr = ip::make_address(result.bind_address, addr_ec);
+    if (addr_ec) {
+      result.invalid_bind_address = true;
+      result.bind_address_error = addr_ec.message();
+      return result;
+    }
+
+    if (af == BOTH && bind_addr.is_v4()) {
+      af = IPV4;
+    }
+
+    boost::asio::io_context io_context;
+
+    for (const auto &req : requirements) {
+      std::optional<port_owner_t> owner;
+#ifdef _WIN32
+      owner = req.protocol == port_protocol_e::TCP ?
+                find_windows_tcp_owner(af, bind_addr, req.port) :
+                find_windows_udp_owner(af, bind_addr, req.port);
+#endif
+
+      boost::system::error_code ec;
+      if (req.protocol == port_protocol_e::TCP) {
+        ip::tcp::acceptor acceptor(io_context);
+        const auto protocol = bind_addr.is_v4() ? ip::tcp::v4() : ip::tcp::v6();
+        acceptor.open(protocol, ec);
+        if (!ec) {
+          if (protocol == ip::tcp::v6() && af == BOTH && bind_addr.is_unspecified()) {
+            boost::system::error_code v6only_ec;
+            acceptor.set_option(ip::v6_only(false), v6only_ec);
+          }
+#ifndef _WIN32
+          acceptor.set_option(boost::asio::socket_base::reuse_address(true), ec);
+#endif
+        }
+        if (!ec) {
+          acceptor.bind(ip::tcp::endpoint(bind_addr, req.port), ec);
+        }
+        if (!ec) {
+          acceptor.listen(1, ec);
+        }
+        boost::system::error_code close_ec;
+        acceptor.close(close_ec);
+      } else {
+        ip::udp::socket socket(io_context);
+        const auto protocol = bind_addr.is_v4() ? ip::udp::v4() : ip::udp::v6();
+        socket.open(protocol, ec);
+        if (!ec) {
+          if (protocol == ip::udp::v6() && af == BOTH && bind_addr.is_unspecified()) {
+            boost::system::error_code v6only_ec;
+            socket.set_option(ip::v6_only(false), v6only_ec);
+          }
+          socket.bind(ip::udp::endpoint(bind_addr, req.port), ec);
+        }
+        boost::system::error_code close_ec;
+        socket.close(close_ec);
+      }
+
+      if (ec || owner.has_value()) {
+        port_conflict_t conflict;
+        conflict.service = std::string(req.service);
+        conflict.protocol = req.protocol;
+        conflict.port = req.port;
+        conflict.required_at_startup = req.required_at_startup;
+        conflict.reason = ec ? ec.message() : "Port is already in use by another process";
+        if (owner) {
+          conflict.owner_pid = owner->pid;
+          conflict.owner_name = owner->name;
+        }
+        result.conflicts.push_back(std::move(conflict));
+      }
+    }
+
+    return result;
+  }
+
+  std::string format_port_conflicts(const port_check_result_t &result) {
+    std::ostringstream out;
+
+    if (result.invalid_bind_address) {
+      out << "Helios cannot start because the configured bind_address [" << result.bind_address
+          << "] is invalid: " << result.bind_address_error << '\n'
+          << "Update 'bind_address' in sunshine.conf (or leave it empty to bind on all interfaces).";
+      return out.str();
+    }
+
+    const bool has_fatal = result.has_fatal_conflict();
+    if (has_fatal) {
+      out << "Helios cannot start because required network ports on [" << result.bind_address << "] are already in use or unavailable:\n";
+    } else {
+      out << "Warning: Some Helios streaming ports on [" << result.bind_address << "] are already in use:\n";
+    }
+
+    bool duplicate_instance_detected = false;
+    for (const auto &conflict : result.conflicts) {
+      const char *proto = conflict.protocol == port_protocol_e::TCP ? "TCP" : "UDP";
+      out << "  - " << proto << ' ' << conflict.port << " (" << conflict.service << "): " << conflict.reason;
+      if (conflict.owner_pid) {
+        if (!conflict.owner_name.empty()) {
+          out << " [in use by " << conflict.owner_name << ", PID " << *conflict.owner_pid << ']';
+          if (is_helios_or_sunshine_process(conflict.owner_name)) {
+            duplicate_instance_detected = true;
+          }
+        } else {
+          out << " [in use by PID " << *conflict.owner_pid << ']';
+        }
+      }
+      out << '\n';
+    }
+
+    if (duplicate_instance_detected) {
+      out << "\nAnother instance of Helios/Sunshine appears to already be running. "
+          << "Close the existing instance (or stop SunshineService) before starting Helios again.";
+    } else {
+      out << "\nClose the conflicting application, or change 'port' in sunshine.conf (default base port: 47989).";
+    }
+
+    return out.str();
   }
 
   /**
    * @brief Returns a string for use as the instance name for mDNS.
    * @param hostname The hostname to use for instance name generation.
-   * @return Hostname-based instance name or "Sunshine" if hostname is invalid.
+   * @return Hostname-based instance name or "Helios" if hostname is invalid.
    */
   std::string mdns_instance_name(const std::string_view &hostname) {
     // Start with the unmodified hostname
@@ -297,6 +687,6 @@ namespace net {
       }
     }
 
-    return !instancename.empty() ? instancename : "Sunshine";
+    return !instancename.empty() ? instancename : "Helios";
   }
 }  // namespace net
