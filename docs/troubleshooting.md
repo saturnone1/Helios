@@ -183,6 +183,38 @@ If you see the above error in the Sunshine logs, compiling *Mesa* manually may b
 > Other build options are listed in the
 > [meson options](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/meson_options.txt) file.
 
+### Sunshine crashes on startup while testing HEVC (H.265)
+
+If Sunshine exits before the Web UI opens, check the last `Creating encoder` line in the log.
+If it names an HEVC encoder, try starting Sunshine without HEVC. The encoder name depends on your system.
+For example, you might see `Creating encoder [hevc_vaapi]` with VA-API or `Creating encoder [libx265]`
+with software encoding.
+
+Stop any running Sunshine service. In a terminal on the host desktop, start Sunshine with HEVC disabled for one launch.
+
+```bash
+sunshine hevc_mode=1
+```
+
+For AppImage or Flatpak, use the [command for your package](getting_started.md#arguments) with
+`hevc_mode=1` in place of `--help`.
+
+This skips the HEVC test without editing your settings. Look for `Found H.264 encoder` in the log to see
+which encoder Sunshine selected. For example, `h264_vaapi` means hardware H.264 encoding is available.
+Choose H.264 in Moonlight if you previously forced HEVC.
+
+If Sunshine starts, stop the test instance and set [hevc_mode](configuration.md#hevc_mode) in the
+`sunshine.conf` used by your service. The usual path is `~/.config/sunshine/sunshine.conf` for native packages
+and AppImage, or `~/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine/sunshine.conf` for Flatpak.
+Replace any existing `hevc_mode` line to avoid duplicate settings.
+
+```ini
+hevc_mode = 1
+```
+
+Start Sunshine normally. To try HEVC again after a driver update, restore the previous setting or remove the
+line you added, then restart Sunshine.
+
 ### XDG Portal Capture Permissions
 
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the
@@ -424,6 +456,27 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 ```
 
 ## Windows
+
+### Washed-out colors with NVENC
+
+If bright areas lose detail or dark text looks pale, check the capture format before changing the video range.
+Sunshine can apply the sRGB curve a second time if Windows supplies an FP16 image that already has it.
+
+1. For this SDR test, turn off HDR in Moonlight and start an NVENC stream. While the stream is running,
+   check in Windows that HDR is off on the **display Sunshine is capturing**. Sunshine can switch HDR at
+   launch when display configuration is enabled and `dd_hdr_option` is set to `auto`.
+2. In **Troubleshooting**, search the log for
+   `Applying the sRGB curve to FP16 SDR capture` during that session. The `Desktop format` line alone cannot
+   tell you which conversion Sunshine used.
+3. If you see that message, enable **Treat FP16 SDR captures as gamma-encoded** under
+   **Configuration > Advanced**. Save and apply the change, then reconnect to the same display.
+4. Look for `Treating FP16 SDR capture as gamma-encoded` and compare the same scene. Turn the setting back off
+   if the image gets darker than the host or the change does not help.
+
+If neither message appears, leave the setting disabled. For further diagnosis, include the Sunshine version,
+host HDR setting, GPU driver version and the session's capture format, encoder, color coding and color range
+log lines in your report. The color range line describes the encoded video levels and cannot tell you whether
+the sRGB curve was applied twice.
 
 ### No gamepad detected
 Sunshine supports two virtual gamepad backends on Windows. You can install the

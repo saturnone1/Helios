@@ -167,6 +167,7 @@
             return;
           }
           console.error('Failed to load pending pairing requests', error);
+          this.appliedRefreshId = refreshId;
           this.loadFailed = true;
         }
       },

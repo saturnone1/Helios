@@ -191,6 +191,50 @@ describe('PIN pairing', () => {
     }
   })
 
+  it('clears the load error when polling recovers', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetch.mockResolvedValueOnce(Response.error())
+        .mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.get('.request-list .alert').text()).toBe('pin.load_failure')
+      expect(wrapper.get('fieldset').element.disabled).toBe(true)
+
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.find('.request-list .alert').exists()).toBe(false)
+      expect(wrapper.find(`input[value="${tablet.id}"]`).exists()).toBe(true)
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('keeps the latest load error when an older poll succeeds', async () => {
+    const olderPoll = Promise.withResolvers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetch.mockResolvedValueOnce(Response.error())
+        .mockReturnValueOnce(olderPoll.promise)
+        .mockResolvedValueOnce(Response.error())
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(2000)
+        await flushPromises()
+      }
+      expect(wrapper.get('.request-list .alert').text()).toBe('pin.load_failure')
+
+      olderPoll.resolve(Response.json({ pairings: [tablet] }))
+      await flushPromises()
+      expect(wrapper.get('.request-list .alert').text()).toBe('pin.load_failure')
+
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.find('.request-list .alert').exists()).toBe(false)
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it.each(['success', 'failure'])('ignores a stale poll %s after cancellation', async result => {
     const poll = Promise.withResolvers()
     const refresh = Promise.withResolvers()
